@@ -4,6 +4,8 @@ import { TIMELINE_TRACK_HEADER_WIDTH } from '../../constants';
 import TimelineTrack from './TimelineTrack';
 import { MousePointerIcon, ScissorsIcon, SlipIcon, RollIcon, ZoomInIcon, ZoomOutIcon, MagnetIcon, CompressIcon, FitIcon } from '../ui/Icons';
 
+import { selectedClips, emptySequenceRanges } from '../../utils/editing';
+import { trimClips, type TrimMode } from '../../utils/trim';
 import type { ToolMode } from '../ui/ToolsPanel';
 
 interface TimelineProps {
@@ -17,15 +19,12 @@ interface TimelineProps {
   onToggleSelectElement: (id: string) => void;
   selectedElementId: string | null;
   selectedElementIds: string[];
-  onUpdateElement: (id: string, updates: Partial<EditorElement>) => void;
-  onSplit: () => void;
+  onEditClips: (updates: [string, Partial<EditorElement>][], first: boolean) => void;
+  onSelectClips: (ids: string[]) => void;
   pixelsPerSecond: number;
   setPixelsPerSecond: (pps: number) => void;
   onAddAsset?: (assetId: string, trackId: number, startTime: number) => void;
-  onInsertTrack?: (afterTrackId: number) => void;
   onDeleteTrack?: (trackId: number) => void;
-  rippleEditMode?: boolean;
-  onToggleRippleEdit?: () => void;
   snapEnabled?: boolean;
   onToggleSnap?: () => void;
   onCloseGaps?: () => void;
@@ -35,12 +34,11 @@ interface TimelineProps {
   onUpdateMarker?: (id: string, updates: Partial<Marker>) => void;
   onDeleteMarker?: (id: string) => void;
   toolMode?: ToolMode;
-  setToolMode?: (mode: ToolMode) => void;
   onSplitElement?: (elementId: string, time: number) => void;
   onUpdateTrack?: (trackId: number, updates: Partial<Track>) => void;
 }
 
-type DragMode = 'MOVE' | 'RESIZE_L' | 'RESIZE_R' | 'SLIP' | 'ROLL';
+type DragMode = 'MOVE' | 'RESIZE_L' | 'RESIZE_R';
 
 // Magnetic snap threshold in pixels
 const SNAP_THRESHOLD_PX = 10;
@@ -55,15 +53,12 @@ const Timeline: React.FC<TimelineProps> = ({
   onToggleSelectElement,
   selectedElementId,
   selectedElementIds,
-  onUpdateElement,
-  onSplit,
+  onEditClips,
+  onSelectClips,
   pixelsPerSecond,
   setPixelsPerSecond,
   onAddAsset,
-  onInsertTrack,
   onDeleteTrack,
-  rippleEditMode = false,
-  onToggleRippleEdit,
   snapEnabled = true,
   onToggleSnap,
   onCloseGaps,
@@ -73,7 +68,6 @@ const Timeline: React.FC<TimelineProps> = ({
   onUpdateMarker,
   onDeleteMarker,
   toolMode = 'pointer',
-  setToolMode,
   onSplitElement,
   onUpdateTrack,
   trackHeaderWidth = TIMELINE_TRACK_HEADER_WIDTH
@@ -87,14 +81,14 @@ const Timeline: React.FC<TimelineProps> = ({
 
   // Element Drag State
   const [dragState, setDragState] = useState<{
-    mode: DragMode;
-    elementId: string;
+    mode: 'move' | TrimMode;
+    id: string;
     startX: number;
-    originalStartTime: number;
-    originalDuration: number;
-    originalMediaOffset: number;
-    originalTrackId: number;
+    elements: EditorElement[];
+    moving: EditorElement[];
   } | null>(null);
+  const didEdit = useRef(false);
+  const [pan, setPan] = useState<{ x: number; y: number; left: number; top: number } | null>(null);
 
   // Snap indicator state
   const [snapIndicator, setSnapIndicator] = useState<{ time: number } | null>(null);
@@ -127,18 +121,6 @@ const Timeline: React.FC<TimelineProps> = ({
     };
   }, []);
 
-  // Helper: Find all snap points
-  const findSnapPoints = useCallback((excludeElementId: string): number[] => {
-    const points: number[] = [0, currentTime];
-    elements
-      .filter(el => el.id !== excludeElementId)
-      .forEach(el => {
-        points.push(el.startTime);
-        points.push(el.startTime + el.duration);
-      });
-    return points;
-  }, [elements, currentTime]);
-
   // Helper: Snap to nearest point
   const snapToNearestPoint = useCallback((time: number, snapPoints: number[], shiftPressed: boolean): { snapped: number; didSnap: boolean } => {
     if (shiftPressed || !snapEnabled) {
@@ -158,7 +140,7 @@ const Timeline: React.FC<TimelineProps> = ({
     }
 
     return { snapped: nearestPoint, didSnap: minDistance < thresholdTime };
-  }, [pixelsPerSecond]);
+  }, [pixelsPerSecond, snapEnabled]);
 
   const removeCurrentSnapPoint = (snapPoints: number[], currentPoint: number, deltaTime: number) => {
     if (deltaTime === 0) return snapPoints;
@@ -187,197 +169,127 @@ const Timeline: React.FC<TimelineProps> = ({
   };
 
   // -- Element Interaction Logic --
-  const handleElementInteraction = (e: React.MouseEvent | React.TouchEvent, type: DragMode, elementId: string, trackId: number, startTime: number, duration: number, mediaOffset: number) => {
-    e.stopPropagation();
-    e.preventDefault();
+  const handleElementInteraction = (event: React.MouseEvent | React.TouchEvent, type: DragMode, id: string) => {
+    if ('button' in event && event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const clientX = 'touches' in event ? event.touches[0].clientX : event.clientX;
+    const rect = rulerRef.current?.getBoundingClientRect();
+    if (!rect) return;
     if (toolMode === 'zoom') {
       const viewport = scrollViewportRef.current;
-      const clientX = 'touches' in e ? e.touches[0].clientX : e.clientX;
-      if (viewport) zoomTo(pixelsPerSecond * (e.altKey ? 1 / 1.5 : 1.5), Math.max(0, clientX - viewport.getBoundingClientRect().left - trackHeaderWidth));
+      if (viewport) zoomTo(pixelsPerSecond * (event.altKey ? 1 / 1.5 : 1.5), Math.max(0, clientX - viewport.getBoundingClientRect().left - trackHeaderWidth));
       return;
     }
-    const clicked = elements.find(clip => clip.id === elementId);
-    if (tracks.find(track => track.id === trackId)?.isLocked || (clicked?.groupId && elements.some(clip => clip.groupId === clicked.groupId && tracks.find(track => track.id === clip.trackId)?.isLocked))) return;
-
-    const isMetaKey = 'metaKey' in e && e.metaKey;
-    const isCtrlKey = 'ctrlKey' in e && e.ctrlKey;
-
-    if (isMetaKey || isCtrlKey) {
-      onToggleSelectElement(elementId);
-    } else {
-      if (!selectedElementIds.includes(elementId)) {
-        onSelectElement(elementId);
-      }
-    }
-
-    let actualDragMode = type;
-    const clientX = 'touches' in e ? e.touches[0].clientX : (e as React.MouseEvent).clientX;
-
     if (toolMode === 'blade') {
-      if (!rulerRef.current || !onSplitElement) return;
-      const rect = rulerRef.current.getBoundingClientRect();
-      const clickX = clientX - rect.left - trackHeaderWidth;
-      const clickTime = Math.max(0, clickX / pixelsPerSecond);
-      onSplitElement(elementId, clickTime);
+      onSplitElement?.(id, Math.max(0, (clientX - rect.left - trackHeaderWidth) / pixelsPerSecond));
       return;
-    } else if (toolMode === 'slip' && type === 'MOVE') {
-      actualDragMode = 'SLIP';
-    } else if (toolMode === 'roll') {
-      actualDragMode = type === 'MOVE' ? 'ROLL' : type;
     }
+    const clip = elements.find(element => element.id === id);
+    if (!clip) return;
+    if (toolMode === 'track-select') {
+      const forward = elements.filter(other => (event.shiftKey || other.trackId === clip.trackId) && other.startTime >= clip.startTime);
+      onSelectClips(selectedClips(elements, forward.map(other => other.id), tracks, true).map(other => other.id));
+      return;
+    }
+    if (event.metaKey || event.ctrlKey) {
+      onToggleSelectElement(id);
+      return;
+    }
+    const ids = selectedElementIds.includes(id) && type === 'MOVE' && toolMode === 'pointer' ? selectedElementIds : [id];
+    if (!selectedElementIds.includes(id)) onSelectElement(id);
+    const moving = selectedClips(elements, ids, tracks, true);
+    if (!moving.some(item => item.id === id)) return;
 
-    setDragState({
-      mode: actualDragMode,
-      elementId,
-      startX: clientX,
-      originalStartTime: startTime,
-      originalDuration: duration,
-      originalMediaOffset: mediaOffset,
-      originalTrackId: trackId
-    });
+    let mode: 'move' | TrimMode = type === 'RESIZE_L' ? 'left' : type === 'RESIZE_R' ? 'right' : 'move';
+    if (toolMode === 'slip') mode = 'slip';
+    if (toolMode === 'slide') mode = 'slide';
+    if (toolMode === 'roll') {
+      if (type === 'MOVE') return;
+      mode = type === 'RESIZE_L' ? 'roll-left' : 'roll-right';
+    }
+    if (toolMode === 'ripple-edit') {
+      if (type === 'MOVE') return;
+      mode = type === 'RESIZE_L' ? 'ripple-left' : 'ripple-right';
+    }
+    if (toolMode === 'rate-stretch') {
+      if (type !== 'RESIZE_R') return;
+      mode = 'stretch';
+    }
+    didEdit.current = false;
+    setDragState({ mode, id, startX: clientX, elements, moving });
   };
 
-  // Global Mouse Move / Up for dragging
   useEffect(() => {
-    const handleMouseMove = (e: MouseEvent | TouchEvent) => {
-      const isTouch = 'touches' in e;
-
-      if (isDraggingPlayhead) {
-        if (isTouch) e.preventDefault();
-        updateTimeFromMouse(e);
+    if (!isDraggingPlayhead && !dragState && !pan) return;
+    const move = (event: MouseEvent | TouchEvent) => {
+      const pointer = 'touches' in event ? event.touches[0] : event;
+      if (!pointer) return;
+      if ('touches' in event) event.preventDefault();
+      if (pan && scrollViewportRef.current) {
+        scrollViewportRef.current.scrollLeft = pan.left - pointer.clientX + pan.x;
+        scrollViewportRef.current.scrollTop = pan.top - pointer.clientY + pan.y;
+        return;
       }
-
-      if (dragState) {
-        if (isTouch) e.preventDefault();
-        const clientX = isTouch ? (e as TouchEvent).touches[0].clientX : (e as MouseEvent).clientX;
-        const shiftPressed = !isTouch && (e as MouseEvent).shiftKey;
-
-        const deltaX = clientX - dragState.startX;
-        const deltaTime = deltaX / pixelsPerSecond;
-
-        const draggedElement = elements.find(el => el.id === dragState.elementId);
-        const groupMembers = draggedElement?.groupId
-          ? elements.filter(el => el.groupId === draggedElement.groupId && el.id !== draggedElement.id)
-          : [];
-
-        if (dragState.mode === 'MOVE') {
-          let newStartTime = Math.max(0, dragState.originalStartTime + deltaTime);
-          const trackElement = (e.target as HTMLElement).closest('[data-track-id]');
-          let newTrackId = dragState.originalTrackId;
-
-          if (trackElement) {
-            const id = Number(trackElement.getAttribute('data-track-id'));
-            if (!isNaN(id)) newTrackId = id;
-          }
-
-          const snapPoints = removeCurrentSnapPoint(
-            findSnapPoints(dragState.elementId),
-            dragState.originalStartTime,
-            deltaTime
-          );
-          const startSnap = snapToNearestPoint(newStartTime, snapPoints, shiftPressed);
-
-          if (startSnap.didSnap) {
-            newStartTime = startSnap.snapped;
-            setSnapIndicator({ time: startSnap.snapped });
-          } else {
-            setSnapIndicator(null);
-          }
-
-          const timeDelta = newStartTime - dragState.originalStartTime;
-
-          onUpdateElement(dragState.elementId, {
-            startTime: newStartTime,
-            trackId: newTrackId
-          });
-
-          groupMembers.forEach(member => {
-            onUpdateElement(member.id, {
-              startTime: Math.max(0, member.startTime + timeDelta)
-            });
-          });
-
-        } else if (dragState.mode === 'RESIZE_R') {
-          let newEndTime = dragState.originalStartTime + dragState.originalDuration + deltaTime;
-          const snapPoints = removeCurrentSnapPoint(
-            findSnapPoints(dragState.elementId),
-            dragState.originalStartTime + dragState.originalDuration,
-            deltaTime
-          );
-          const snap = snapToNearestPoint(newEndTime, snapPoints, shiftPressed);
-
-          if (snap.didSnap) {
-            newEndTime = snap.snapped;
-            setSnapIndicator({ time: snap.snapped });
-          } else {
-            setSnapIndicator(null);
-          }
-
-          const newDuration = Math.max(0.5, newEndTime - dragState.originalStartTime);
-          onUpdateElement(dragState.elementId, { duration: newDuration });
-
-        } else if (dragState.mode === 'RESIZE_L') {
-          let newStartTime = dragState.originalStartTime + deltaTime;
-          const snapPoints = removeCurrentSnapPoint(
-            findSnapPoints(dragState.elementId),
-            dragState.originalStartTime,
-            deltaTime
-          );
-          const snap = snapToNearestPoint(newStartTime, snapPoints, shiftPressed);
-
-          if (snap.didSnap) {
-            newStartTime = snap.snapped;
-            setSnapIndicator({ time: snap.snapped });
-          } else {
-            setSnapIndicator(null);
-          }
-
-          if (newStartTime < 0) newStartTime = 0;
-
-          const effectiveDelta = newStartTime - dragState.originalStartTime;
-          const newDuration = Math.max(0.5, dragState.originalDuration - effectiveDelta);
-
-          if (newDuration === 0.5) {
-            newStartTime = dragState.originalStartTime + (dragState.originalDuration - 0.5);
-          }
-
-          onUpdateElement(dragState.elementId, {
-            startTime: newStartTime,
-            duration: newDuration,
-            mediaOffset: dragState.originalMediaOffset + effectiveDelta
-          });
-        } else if (dragState.mode === 'SLIP') {
-          const deltaOffset = -deltaTime;
-          const newOffset = Math.max(0, dragState.originalMediaOffset + deltaOffset);
-          onUpdateElement(dragState.elementId, { mediaOffset: newOffset });
-        } else if (dragState.mode === 'ROLL') {
-          const deltaOffset = -deltaTime;
-          const newOffset = Math.max(0, dragState.originalMediaOffset + deltaOffset);
-          onUpdateElement(dragState.elementId, { mediaOffset: newOffset });
-        }
+      if (isDraggingPlayhead) updateTimeFromMouse(event);
+      if (!dragState) return;
+      const { id, mode, elements: original, moving } = dragState;
+      const clip = moving.find(element => element.id === id)!;
+      let delta = (pointer.clientX - dragState.startX) / pixelsPerSecond;
+      if (mode !== 'slip' && mode !== 'slide') {
+        const edge = clip.startTime + (['right', 'roll-right', 'ripple-right', 'stretch'].includes(mode) ? clip.duration : 0);
+        const movingIds = new Set(moving.map(element => element.id));
+        const points = [0, currentTime, ...markers.map(marker => marker.time),
+          ...original.filter(element => !movingIds.has(element.id)).flatMap(element => [element.startTime, element.startTime + element.duration])];
+        const snap = snapToNearestPoint(edge + delta, removeCurrentSnapPoint(points, edge, delta), event.shiftKey);
+        delta = snap.snapped - edge;
+        setSnapIndicator(snap.didSnap ? { time: snap.snapped } : null);
+      }
+      let updates: [string, Partial<EditorElement>][];
+      if (mode === 'move') {
+        const minimum = Math.min(...moving.map(element => element.startTime));
+        delta = Math.max(-minimum, delta);
+        const target = document.elementFromPoint(pointer.clientX, pointer.clientY)?.closest('[data-track-id]');
+        const destination = tracks.find(track => track.id === Number(target?.getAttribute('data-track-id')));
+        const trackId = destination && !destination.isLocked && (destination.type === 'audio') === (clip.type === 'AUDIO')
+          ? destination.id : clip.trackId;
+        updates = moving.map(element => [element.id, {
+          startTime: element.startTime + delta,
+          trackId: element.id === id && moving.every(other => other === clip || other.groupId === clip.groupId && other.type !== clip.type)
+            ? trackId : element.trackId
+        }]);
+      } else {
+        updates = trimClips(original, tracks, id, mode, delta);
+      }
+      updates = updates.filter(([clipId, patch]) => {
+        const current = elements.find(element => element.id === clipId);
+        return current && Object.entries(patch).some(([key, value]) =>
+          key === 'props' ? patch.props?.playbackRate !== current.props.playbackRate : current[key as keyof EditorElement] !== value);
+      });
+      if (updates.length) {
+        onEditClips(updates, !didEdit.current);
+        didEdit.current = true;
       }
     };
-
-    const handleMouseUp = () => {
-      setIsDraggingPlayhead(false);
+    const stop = () => {
       setDragState(null);
+      setPan(null);
+      setIsDraggingPlayhead(false);
       setSnapIndicator(null);
     };
-
-    if (isDraggingPlayhead || dragState) {
-      window.addEventListener('mousemove', handleMouseMove);
-      window.addEventListener('mouseup', handleMouseUp);
-      window.addEventListener('touchmove', handleMouseMove, { passive: false });
-      window.addEventListener('touchend', handleMouseUp);
-    }
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', stop);
+    window.addEventListener('touchmove', move, { passive: false });
+    window.addEventListener('touchend', stop);
+    window.addEventListener('touchcancel', stop);
     return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-      window.removeEventListener('touchmove', handleMouseMove);
-      window.removeEventListener('touchend', handleMouseUp);
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', stop);
+      window.removeEventListener('touchmove', move);
+      window.removeEventListener('touchend', stop);
+      window.removeEventListener('touchcancel', stop);
     };
-  }, [isDraggingPlayhead, dragState, pixelsPerSecond, onSeek, onUpdateElement, findSnapPoints, snapToNearestPoint]);
-
+  }, [isDraggingPlayhead, dragState, pan, pixelsPerSecond, currentTime, elements, tracks, markers, onSeek, onEditClips, snapToNearestPoint]);
 
   // -- Library Asset Drop Logic --
   const handleDragOver = (e: React.DragEvent) => {
@@ -388,7 +300,7 @@ const Timeline: React.FC<TimelineProps> = ({
   const handleDrop = (e: React.DragEvent, trackId: number) => {
     e.preventDefault();
     const assetId = e.dataTransfer.getData('application/react-frame-asset-id');
-    if (assetId && onAddAsset) {
+    if (assetId && onAddAsset && !tracks.find(track => track.id === trackId)?.isLocked) {
       const rect = e.currentTarget.getBoundingClientRect();
       const x = e.clientX - rect.left - trackHeaderWidth;
       const dropTime = Math.max(0, x / pixelsPerSecond);
@@ -400,7 +312,7 @@ const Timeline: React.FC<TimelineProps> = ({
     const h = Math.floor(seconds / 3600);
     const m = Math.floor((seconds % 3600) / 60);
     const s = Math.floor(seconds % 60);
-    const f = Math.floor((seconds % 1) * 24); // 24fps frames
+    const f = Math.floor((seconds % 1) * 30);
     return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}:${f.toString().padStart(2, '0')}`;
   };
 
@@ -537,6 +449,13 @@ const Timeline: React.FC<TimelineProps> = ({
     return () => { viewport.removeEventListener('wheel', wheel); window.removeEventListener('keydown', keydown); };
   }, [pixelsPerSecond, minZoomPps, trackHeaderWidth]);
 
+  const availableGaps = useMemo(() => emptySequenceRanges(elements).filter(([, end]) =>
+    !elements.some(clip => clip.startTime >= end && tracks.some(track => track.id === clip.trackId && track.isLocked))
+  ), [elements, tracks]);
+  const visibleGaps = availableGaps.filter(([start, end]) => end * pixelsPerSecond >= scrollLeft &&
+    start * pixelsPerSecond <= scrollLeft + viewportWidth)
+    .map(([gapStart, gapEnd]) => ({ gapStart, gapEnd }));
+
   const visibleSeconds = Math.max(1, viewportWidth - trackHeaderWidth) / pixelsPerSecond;
   const navigatorDuration = Math.max(maxTime, scrollLeft / pixelsPerSecond + visibleSeconds);
   const navigate = (event: React.PointerEvent, mode: 'pan' | 'start' | 'end') => {
@@ -621,6 +540,7 @@ const Timeline: React.FC<TimelineProps> = ({
           {onCloseGaps && (
             <button
               onClick={onCloseGaps}
+              disabled={!availableGaps.length}
               className="gap-action pp-btn mr-2 h-[20px] px-2 py-0 text-[10px]"
               data-tip="Delete All Gaps"
             >
@@ -648,7 +568,15 @@ const Timeline: React.FC<TimelineProps> = ({
         </div>
       </div>
 
-      <div ref={scrollViewportRef} onScroll={event => setScrollLeft(event.currentTarget.scrollLeft)} className="flex-grow relative overflow-x-scroll overflow-y-scroll custom-scrollbar pb-6">
+      <div ref={scrollViewportRef}
+        onMouseDownCapture={event => {
+          if (toolMode !== 'hand' || event.button !== 0 || (event.target as HTMLElement).closest('button, input')) return;
+          event.preventDefault(); event.stopPropagation();
+          const viewport = event.currentTarget;
+          setPan({ x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop });
+        }}
+        style={toolMode === 'hand' ? { cursor: pan ? 'grabbing' : 'grab' } : undefined}
+        onScroll={event => setScrollLeft(event.currentTarget.scrollLeft)} className="flex-grow relative overflow-x-scroll overflow-y-scroll custom-scrollbar pb-6">
         <div className="relative min-w-full" style={{ width: `${totalWidth + trackHeaderWidth}px` }}>
 
           {/* Ruler - Premiere Pro style */}
@@ -676,10 +604,6 @@ const Timeline: React.FC<TimelineProps> = ({
                 {formatTimecode(currentTime)}
               </div>
               <div className="timeline-display-tools flex items-center gap-1 text-pp-text-dim">
-                {/* 1. Nesting */}
-                <button data-tip="Insert and overwrite sequences as nests or individual clips" className="flex items-center justify-center outline-none hover:text-white cursor-pointer bg-transparent border-none p-0">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M4 4h16v16H4z" /><path d="M4 10h16" /><path d="M10 4v16" /></svg>
-                </button>
                 {/* 2. Magnet (Snap) */}
                 <button
                   onClick={onToggleSnap}
@@ -690,19 +614,11 @@ const Timeline: React.FC<TimelineProps> = ({
                 >
                   <MagnetIcon className="w-3.5 h-3.5" />
                 </button>
-                {/* 3. Linked Selection */}
-                <button data-tip="Linked Selection" className="flex items-center justify-center outline-none hover:text-white cursor-pointer bg-transparent border-none p-0">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>
-                </button>
                 {/* 4. Marker */}
-                <button onClick={() => onAddMarker && onAddMarker(currentTime)} data-tip="Add Marker (M)" className="flex items-center justify-center outline-none hover:text-white cursor-pointer bg-transparent border-none p-0">
+                <button onClick={() => onAddMarker && onAddMarker(currentTime)} aria-label="Add marker" data-tip="Add Marker (M)" className="flex items-center justify-center outline-none hover:text-white cursor-pointer bg-transparent border-none p-0">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M7 4h10a1 1 0 0 1 1 1v15l-6-3-6 3V5a1 1 0 0 1 1-1z" />
                   </svg>
-                </button>
-                {/* 5. Wrench */}
-                <button data-tip="Timeline Display Settings" className="flex items-center justify-center outline-none hover:text-white cursor-pointer bg-transparent border-none p-0">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" /></svg>
                 </button>
               </div>
             </div>
@@ -772,21 +688,7 @@ const Timeline: React.FC<TimelineProps> = ({
             )}
 
             {orderedTracks.map((track, index) => {
-              const trackElements = elements
-                .filter(el => el.trackId === track.id)
-                .sort((a, b) => a.startTime - b.startTime);
-              const gaps = [
-                ...(trackElements.length > 0 && trackElements[0].startTime > 0.05
-                  ? [{ gapStart: 0, gapEnd: trackElements[0].startTime }]
-                  : []),
-                ...trackElements.slice(1).flatMap((el, elementIndex) => {
-                  const previous = trackElements[elementIndex];
-                  const gapStart = previous.startTime + previous.duration;
-                  const gapEnd = el.startTime;
-                  if (gapEnd - gapStart <= 0.05) return [];
-                  return [{ gapStart, gapEnd }];
-                })
-              ];
+              const gaps = visibleGaps;
 
               return (
               <React.Fragment key={track.id}>
@@ -803,13 +705,9 @@ const Timeline: React.FC<TimelineProps> = ({
                     selectedElementIds={selectedElementIds}
                     track={track}
                     elements={elements}
-                    currentTime={currentTime}
                     pixelsPerSecond={pixelsPerSecond}
-                    onSelectElement={onSelectElement}
                     selectedElementId={selectedElementId}
-                    onUpdateElement={onUpdateElement}
                     onElementInteraction={handleElementInteraction}
-                    onInsertTrack={onInsertTrack}
                     onDeleteTrack={onDeleteTrack}
                     onUpdateTrack={onUpdateTrack}
                     trackCount={tracks.length}
@@ -820,6 +718,7 @@ const Timeline: React.FC<TimelineProps> = ({
                     <button
                       key={`${track.id}-${gap.gapStart}-${gap.gapEnd}-${gapIndex}`}
                       type="button"
+                      aria-label={`Sequence gap at ${formatTime(gap.gapStart)}`}
                       className={`absolute top-[2px] bottom-[2px] rounded-sm border transition-colors ${selectedGap?.trackId === track.id && selectedGap.gapStart === gap.gapStart && selectedGap.gapEnd === gap.gapEnd
                         ? 'border-pp-accent bg-pp-accent/15'
                         : 'border-dashed border-white/10 bg-white/[0.04] hover:border-white/30 hover:bg-white/[0.08]'
@@ -853,21 +752,6 @@ const Timeline: React.FC<TimelineProps> = ({
                   ))}
                 </div>
 
-                {/* Insert Layer Button */}
-                {onInsertTrack && (
-                  <div className="group relative h-0 w-full">
-                    <div className="absolute left-0 right-0 top-0 h-2 -translate-y-1/2 z-20 flex items-center justify-center cursor-pointer opacity-0 group-hover:opacity-100 transition-opacity">
-                      <div className="absolute inset-0 bg-pp-accent/20 hover:bg-pp-accent/40 transition-colors" />
-                      <button
-                        onClick={() => onInsertTrack(track.id)}
-                        className="relative z-10 flex items-center space-x-1 bg-pp-accent hover:bg-pp-accent-hover text-[var(--pp-on-accent)] text-[10px] px-2 py-0.5 rounded-full shadow-lg transform scale-90 hover:scale-100 transition-all"
-                      >
-                        <span className="font-bold">+</span>
-                        <span>Add Track</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
               </React.Fragment>
             )})}
 

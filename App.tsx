@@ -1,23 +1,24 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo, useLayoutEffect } from 'react';
 import { LayersIcon, PlusIcon, ScissorsIcon, TrashIcon, VideoIcon, FolderOpenIcon } from './components/ui/Icons';
 import AssetsPanel from './components/panels/AssetsPanel';
 import SettingsPanel from './components/panels/SettingsPanel';
 import PropertiesPanel from './components/panels/PropertiesPanel';
 import ColorPanel from './components/panels/ColorPanel';
-import SourceMonitorPanel, { SourceClip } from './components/panels/SourceMonitorPanel';
+import SourceMonitorPanel, { type SourceClip, type SourceRange } from './components/panels/SourceMonitorPanel';
 import EffectsPanel from './components/panels/EffectsPanel';
 import AudioMixerPanel from './components/panels/AudioMixerPanel';
-import VideoPreview, { VideoPreviewHandle } from './components/preview/VideoPreview';
+import VideoPreview from './components/preview/VideoPreview';
 import Timeline from './components/timeline/Timeline';
 import MenuBar, { type EditorMenus } from './components/ui/MenuBar';
 import PanelDialog from './components/ui/PanelDialog';
-import { selectedClips, cloneClips, pasteClips, deleteClips, canRippleDelete } from './utils/editing';
+import { selectedClips, cloneClips, pasteClips, deleteClips, canRippleDelete, splitClips, splittableClips, emptySequenceRanges } from './utils/editing';
 import ToolsPanel from './components/ui/ToolsPanel';
 import type { ToolMode } from './components/ui/ToolsPanel';
 import { ProjectState, Track, EditorElement, ElementType, ElementProps, Marker } from './types';
 import { DEFAULT_TRACKS, INITIAL_DURATION, PIXELS_PER_SECOND_DEFAULT, TIMELINE_TRACK_HEADER_WIDTH } from './constants';
-import { getAssetById, getAssets, saveProjectState, loadProjectState } from './utils/db';
-import { saveProjectToFile, openProjectFilePicker } from './utils/projectFile';
+import { getAssetById, getAssets, saveProjectState, loadProjectState, withoutBlobUrls, type MediaAsset, type ProjectSnapshot } from './utils/db';
+import { saveProjectToFile, openProjectFilePicker, loadProjectFromFile } from './utils/projectFile';
+import { probeMedia, type MediaMetadata } from './utils/probeMedia';
 import { timelineEnd } from './utils/mediaTiming';
 import { historyManager, HistoryState } from './utils/history';
 import KeyboardShortcutsModal from './components/ui/KeyboardShortcutsModal';
@@ -50,7 +51,6 @@ function App() {
   const [exportInitialType, setExportInitialType] = useState<'video' | 'audio' | undefined>(undefined);
   const [exportProgress, setExportProgress] = useState(0);
   const exportController = useRef<AbortController | null>(null);
-  const previewRef = useRef<VideoPreviewHandle>(null);
   const [pixelsPerSecond, setPixelsPerSecond] = useState(PIXELS_PER_SECOND_DEFAULT);
   const [isDarkMode, setIsDarkMode] = useState(() => {
     const saved = localStorage.getItem('theme');
@@ -58,6 +58,31 @@ function App() {
   });
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isRestoring, setIsRestoring] = useState(true);
+  const [storageStatus, setStorageStatus] = useState<'saving' | 'saved' | 'error'>('saved');
+  const [storageError, setStorageError] = useState('');
+  const revision = useRef<string | null>(null);
+  const currentWrite = useRef(Promise.resolve());
+  const autosaveReady = useRef(false);
+  const [mediaVersion, setMediaVersion] = useState(0);
+  const assetUrls = useRef(new Map<string, string>());
+  const assetMetadata = useRef(new Map<string, Promise<MediaMetadata>>());
+  const timelineGeneration = useRef(0);
+  const pendingAssets = useRef(new Map<string, number>());
+  const getAssetUrl = (asset: MediaAsset) => {
+    let url = assetUrls.current.get(asset.id);
+    if (!url) {
+      url = URL.createObjectURL(asset.blob);
+      assetUrls.current.set(asset.id, url);
+    }
+    return url;
+  };
+  const restoreMedia = (elements: EditorElement[], assets: MediaAsset[]) => {
+    const byId = new Map(assets.map(asset => [asset.id, asset]));
+    return elements.map(clip => {
+      const asset = clip.assetId ? byId.get(clip.assetId) : undefined;
+      return asset ? { ...clip, mediaOffset: Math.max(0, clip.mediaOffset || 0), props: { ...clip.props, src: getAssetUrl(asset) } } : clip;
+    });
+  };
   const [timelineHeight, setTimelineHeight] = useState(() => Math.min(340, Math.max(240, Math.round(window.innerHeight * 0.38))));
   const [isResizingTimeline, setIsResizingTimeline] = useState(false);
   const [leftPanelWidth, setLeftPanelWidth] = useState(340);
@@ -65,7 +90,7 @@ function App() {
   const [isResizingTopLeft, setIsResizingTopLeft] = useState(false);
   const [isResizingBottomLeft, setIsResizingBottomLeft] = useState(false);
   const [isResizingRight, setIsResizingRight] = useState(false);
-  const [rippleEditMode, setRippleEditMode] = useState(false); // DaVinci-style ripple edit
+  const [audioLevels, setAudioLevels] = useState<[number, number]>([0, 0]);
   const [snapEnabled, setSnapEnabled] = useState(true); // Magnetic snap toggle
   const [showKeyboardShortcuts, setShowKeyboardShortcuts] = useState(false);
   const [activeRightTab, setActiveRightTab] = useState<'source' | 'properties' | 'color'>('source');
@@ -77,7 +102,7 @@ function App() {
     } catch { return []; }
   });
   useEffect(() => {
-    try { localStorage.setItem('reactframe_clipboard', JSON.stringify(clipboardClips)); } catch { /* Keep the in-memory clipboard available when storage is full. */ }
+    try { localStorage.setItem('reactframe_clipboard', JSON.stringify(withoutBlobUrls(clipboardClips))); } catch { /* Keep the in-memory clipboard available when storage is full. */ }
   }, [clipboardClips]);
   const [floatingPanel, setFloatingPanel] = useState<'source' | 'effects' | 'audio' | 'rename' | null>(null);
   const [renameValue, setRenameValue] = useState('');
@@ -133,7 +158,9 @@ function App() {
     };
   };
 
-  const applyPreviewAspectRatio = useCallback((ratio: string) => {
+  const applyPreviewAspectRatio = (ratio: string) => {
+    if (ratio === previewAspectRatio) return;
+    saveToHistory();
     const frameAspectRatio = parseAspectRatio(ratio);
     setPreviewAspectRatio(ratio);
     setProject(prev => ({
@@ -159,9 +186,11 @@ function App() {
         };
       })
     }));
-  }, []);
+  };
 
-  const resetSelectedMediaToFrame = useCallback((ratio?: string) => {
+  const resetSelectedMediaToFrame = (ratio?: string) => {
+    if (!selectedElement || !editableSelection.some(clip => clip.id === selectedElement.id)) return;
+    saveToHistory();
     const targetRatio = parseAspectRatio(ratio || previewAspectRatio);
 
     setProject(prev => ({
@@ -191,7 +220,7 @@ function App() {
         };
       })
     }));
-  }, [previewAspectRatio]);
+  };
 
   const normalizeTrackTypes = useCallback((tracks: Track[]) => {
     const normalizedTracks = tracks.map(track => ({
@@ -232,75 +261,97 @@ function App() {
     isExporting: false,
   });
 
-  // Load project state from IndexedDB on mount
-  useEffect(() => {
-    const loadProject = async () => {
-      try {
-        // Try to load from IndexedDB first
-        let data = await loadProjectState();
+  const latestProject = useRef(project);
+  useLayoutEffect(() => { latestProject.current = project; }, [project]);
 
-        // If no IndexedDB data, check for old localStorage data (migration)
-        if (!data) {
-          const oldData = localStorage.getItem(OLD_STORAGE_KEY);
-          if (oldData) {
-            data = JSON.parse(oldData);
-            // Migrate to IndexedDB
-            if (data) {
-              await saveProjectState(data.elements, data.tracks);
-              // Clear old localStorage
+  useEffect(() => {
+    let canceled = false;
+    async function restore() {
+      try {
+        let snapshot = await loadProjectState();
+        if (canceled) return;
+        if (!snapshot) {
+          const legacy = localStorage.getItem(OLD_STORAGE_KEY);
+          if (legacy) {
+            snapshot = JSON.parse(legacy);
+            if (snapshot) {
+              snapshot.revision = await saveProjectState(snapshot, null);
               localStorage.removeItem(OLD_STORAGE_KEY);
-              console.log('Migrated project from localStorage to IndexedDB');
             }
           }
         }
-
-        if (data && (data.elements.length > 0 || data.tracks.length > 0)) {
-          // Restore blob URLs for media elements
-          const assets = await getAssets();
-          const assetMap = new Map(assets.map(a => [a.id, a]));
-
-          const restoredElements = data.elements.map(el => {
-            if ((el as any).assetId) {
-              const asset = assetMap.get((el as any).assetId);
-              if (asset) {
-                return {
-                  ...el,
-                  props: {
-                    ...el.props,
-                    src: URL.createObjectURL(asset.blob)
-                  }
-                };
-              }
-            }
-            return el;
-          });
-
+        const assets = await getAssets();
+        if (canceled) return;
+        revision.current = snapshot?.revision ?? null;
+        if (snapshot) {
+          const elements = restoreMedia(snapshot.elements, assets);
           setProject(prev => ({
-            ...prev,
-            elements: restoredElements,
-            duration: Math.max(INITIAL_DURATION, timelineEnd(restoredElements)),
-            tracks: normalizeTrackTypes(data.tracks.length > 0 ? data.tracks : DEFAULT_TRACKS)
+            ...prev, elements,
+            duration: Math.max(INITIAL_DURATION, timelineEnd(elements)),
+            tracks: normalizeTrackTypes(snapshot.tracks.length ? snapshot.tracks : DEFAULT_TRACKS),
+            markers: snapshot.markers ?? []
           }));
+          setPreviewAspectRatio(snapshot.aspectRatio ?? '16:9');
         }
-      } catch (e) {
-        console.error('Failed to load project from IndexedDB:', e);
+        setClipboardClips(clips => restoreMedia(clips, assets).filter(clip => !clip.assetId || !!clip.props.src));
+      } catch (error) {
+        if (!canceled) setStorageStatus('error');
+        console.error('Failed to load project from IndexedDB:', error);
+        return;
       }
-      setIsRestoring(false);
+      if (!canceled) setIsRestoring(false);
+    }
+    void restore();
+    const urls = assetUrls.current;
+    return () => {
+      canceled = true;
+      for (const url of urls.values()) URL.revokeObjectURL(url);
+      urls.clear();
+      assetMetadata.current.clear();
     };
+  }, [normalizeTrackTypes]);
 
-    loadProject();
-  }, []);
-
-  // Save to IndexedDB whenever elements or tracks change
+  // Start a transaction after each committed edit. Slow pointer gestures can
+  // update the view between frames, but a reload should never have to wait for
+  // a debounce timer before the last visible edit begins saving.
   useEffect(() => {
-    if (isRestoring) return; // Don't save while restoring
+    if (isRestoring) return;
+    if (!autosaveReady.current) {
+      autosaveReady.current = true;
+      return;
+    }
+    let current = true;
+    setStorageStatus('saving');
+    const snapshot: ProjectSnapshot = {
+      elements: project.elements, tracks: project.tracks, markers: project.markers, aspectRatio: previewAspectRatio
+    };
+    currentWrite.current = currentWrite.current.then(async () => {
+      if (!current) return;
+      try {
+        revision.current = await saveProjectState(snapshot, revision.current);
+        if (current) setStorageStatus('saved');
+      } catch (error) {
+        if (current) {
+          setStorageStatus('error');
+          setStorageError(error instanceof Error ? error.message : 'Use File → Save project to keep a backup.');
+        }
+        console.error('Failed to save project to IndexedDB:', error);
+      }
+    });
+    return () => { current = false; };
+  }, [project.elements, project.tracks, project.markers, previewAspectRatio, isRestoring]);
 
-    const timer = window.setTimeout(() => {
-      saveProjectState(project.elements, project.tracks).catch(e => console.error('Failed to save project to IndexedDB:', e));
-    }, 300);
-    return () => window.clearTimeout(timer);
-  }, [project.elements, project.tracks, isRestoring]);
+  useEffect(() => {
+    const warnIfUnsaved = (event: BeforeUnloadEvent) => {
+      if (storageStatus === 'saved' || isRestoring) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warnIfUnsaved);
+    return () => window.removeEventListener('beforeunload', warnIfUnsaved);
+  }, [storageStatus, isRestoring]);
 
+  const sequenceEnd = useMemo(() => timelineEnd(project.elements), [project.elements]);
   // Handle Theme
   useEffect(() => {
     if (isDarkMode) {
@@ -331,10 +382,8 @@ function App() {
 
       if (project.isPlaying) {
         setProject(prev => {
-          if (prev.currentTime >= prev.duration) {
-            return { ...prev, isPlaying: false, currentTime: 0 };
-          }
-          return { ...prev, currentTime: prev.currentTime + delta };
+          const currentTime = Math.min(sequenceEnd, prev.currentTime + delta);
+          return { ...prev, currentTime, isPlaying: currentTime < sequenceEnd };
         });
         animationFrame = requestAnimationFrame(updateLoop);
       }
@@ -346,11 +395,14 @@ function App() {
     }
 
     return () => cancelAnimationFrame(animationFrame);
-  }, [project.isPlaying, project.duration]);
+  }, [project.isPlaying, sequenceEnd]);
 
   const togglePlay = useCallback(() => {
-    setProject(prev => ({ ...prev, isPlaying: !prev.isPlaying }));
-  }, []);
+    setProject(prev => sequenceEnd ? ({
+      ...prev, isPlaying: !prev.isPlaying,
+      currentTime: !prev.isPlaying && prev.currentTime >= sequenceEnd ? 0 : prev.currentTime
+    }) : prev);
+  }, [sequenceEnd]);
 
   // Panel resize effect
   useEffect(() => {
@@ -441,53 +493,54 @@ function App() {
     syncDesktopPanelBounds();
     window.addEventListener('resize', syncDesktopPanelBounds);
     return () => window.removeEventListener('resize', syncDesktopPanelBounds);
-  }, [isMobile]);
+  }, [isMobile, isRestoring]);
 
   // Save current state to history (call before making changes)
   const saveToHistory = useCallback(() => {
-    historyManager.push({
-      elements: project.elements,
-      tracks: project.tracks,
-      markers: project.markers
-    });
-  }, [project.elements, project.tracks, project.markers]);
+    const { elements, tracks, markers } = latestProject.current;
+    historyManager.push({ elements, tracks, markers, aspectRatio: previewAspectRatio });
+  }, [previewAspectRatio]);
 
   // Undo/Redo handlers
   const handleUndo = useCallback(() => {
     const previousState = historyManager.undo({
       elements: project.elements,
       tracks: project.tracks,
-      markers: project.markers
+      markers: project.markers, aspectRatio: previewAspectRatio
     });
     if (previousState) {
+      setPreviewAspectRatio(previousState.aspectRatio ?? '16:9');
       setProject(prev => ({
         ...prev,
         elements: previousState.elements,
+        duration: Math.max(INITIAL_DURATION, timelineEnd(previousState.elements)),
         tracks: previousState.tracks,
         markers: previousState.markers,
         selectedElementIds: [],
         selectedElementId: null
       }));
     }
-  }, [project.elements, project.tracks, project.markers]);
+  }, [project.elements, project.tracks, project.markers, previewAspectRatio]);
 
   const handleRedo = useCallback(() => {
     const nextState = historyManager.redo({
       elements: project.elements,
       tracks: project.tracks,
-      markers: project.markers
+      markers: project.markers, aspectRatio: previewAspectRatio
     });
     if (nextState) {
+      setPreviewAspectRatio(nextState.aspectRatio ?? '16:9');
       setProject(prev => ({
         ...prev,
         elements: nextState.elements,
+        duration: Math.max(INITIAL_DURATION, timelineEnd(nextState.elements)),
         tracks: nextState.tracks,
         markers: nextState.markers,
         selectedElementIds: [],
         selectedElementId: null
       }));
     }
-  }, [project.elements, project.tracks, project.markers]);
+  }, [project.elements, project.tracks, project.markers, previewAspectRatio]);
 
   const selectionIds = project.selectedElementIds.length ? project.selectedElementIds : project.selectedElementId ? [project.selectedElementId] : [];
   const selection = selectedClips(project.elements, selectionIds, project.tracks);
@@ -516,8 +569,8 @@ function App() {
   const handleDuplicateSelection = () => {
     if (!editableSelection.length) return;
     saveToHistory();
-    const copies = cloneClips(editableSelection, Math.min(...editableSelection.map(clip => clip.startTime)));
-    setProject(prev => ({ ...prev, elements: [...prev.elements, ...copies], selectedElementId: copies[0].id, selectedElementIds: copies.map(clip => clip.id) }));
+    const copies = cloneClips(editableSelection, timelineEnd(editableSelection));
+    setProject(prev => ({ ...prev, elements: [...prev.elements, ...copies], duration: Math.max(prev.duration, timelineEnd(copies)), selectedElementId: copies[0].id, selectedElementIds: copies.map(clip => clip.id) }));
   };
   const handleSelectAll = () => setProject(prev => ({ ...prev, selectedElementIds: prev.elements.map(clip => clip.id), selectedElementId: prev.elements[0]?.id || null }));
   const handleDeselectAll = () => setProject(prev => ({ ...prev, selectedElementId: null, selectedElementIds: [] }));
@@ -558,7 +611,7 @@ function App() {
       // Play/Pause: Spacebar
       if (e.key === ' ' || e.code === 'Space') {
         e.preventDefault();
-        setProject(prev => ({ ...prev, isPlaying: !prev.isPlaying }));
+        togglePlay();
         return;
       }
 
@@ -571,15 +624,19 @@ function App() {
         'u': 'slide',
         'n': 'roll',
         'x': 'rate-stretch',
-        'p': 'pen',
         'h': 'hand',
         'z': 'zoom',
-        't': 'type',
       };
       const toolKey = e.key.toLowerCase();
       if (toolKey === 'c' && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
         setToolMode('blade');
+        return;
+      }
+      if (toolKey === 't' && !e.altKey && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        void handleAddElement(ElementType.TEXT);
+        showProperties();
         return;
       }
       if (toolShortcuts[toolKey] && !e.metaKey && !e.ctrlKey) {
@@ -588,9 +645,9 @@ function App() {
       }
 
       // Split: S (Command)
-      if (e.key === 's' && !e.metaKey && !e.ctrlKey) {
+      if (toolKey === 's' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
-        handleSplit();
+        setSnapEnabled(value => !value);
         return;
       }
 
@@ -677,7 +734,7 @@ function App() {
       // End: Jump to end
       if (e.key === 'End') {
         e.preventDefault();
-        setProject(prev => ({ ...prev, currentTime: prev.duration }));
+        setProject(prev => ({ ...prev, currentTime: sequenceEnd }));
         return;
       }
 
@@ -716,7 +773,7 @@ function App() {
       }
 
       // Ungroup: Cmd+Shift+G
-      if ((e.metaKey || e.ctrlKey) && e.key === 'g' && e.shiftKey && project.selectedElementId) {
+      if ((e.metaKey || e.ctrlKey) && toolKey === 'g' && e.shiftKey && project.selectedElementId) {
         e.preventDefault();
         const el = project.elements.find(e => e.id === project.selectedElementId);
         if (el && el.groupId) {
@@ -754,98 +811,14 @@ function App() {
     setProject(prev => ({ ...prev, currentTime: clamp(time, 0, prev.duration) }));
   }, []);
 
-  const handleUpdateDuration = useCallback((duration: number) => {
-    setProject(prev => ({ ...prev, duration: Math.max(duration, prev.duration) }));
-  }, []);
-
-  const handleUploadMedia = (file: File, type: ElementType) => {
-    const url = URL.createObjectURL(file);
-    handleAddElement(type, { src: url, name: file.name });
-  };
-
-  const loadMediaDimensions = (src: string, type: ElementType): Promise<{ width: number; height: number } | null> => {
-    if (type === ElementType.IMAGE) {
-      return new Promise(resolve => {
-        const img = new Image();
-        img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
-        img.onerror = () => resolve(null);
-        img.src = src;
-      });
+  const readVideoAudioTrack = async (blob: Blob) => {
+    const { Input, BlobSource, ALL_FORMATS } = await import('mediabunny');
+    const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
+    try {
+      return !!await input.getPrimaryAudioTrack();
+    } finally {
+      input.dispose();
     }
-
-    if (type === ElementType.VIDEO) {
-      return new Promise(resolve => {
-        const video = document.createElement('video');
-        video.preload = 'metadata';
-        video.onloadedmetadata = () => resolve({ width: video.videoWidth, height: video.videoHeight });
-        video.onerror = () => resolve(null);
-        video.src = src;
-      });
-    }
-
-    return Promise.resolve(null);
-  };
-
-  const loadMediaDuration = (src: string, type: ElementType): Promise<number | null> => {
-    if (type !== ElementType.AUDIO && type !== ElementType.VIDEO) {
-      return Promise.resolve(null);
-    }
-
-    return new Promise(resolve => {
-      const media = document.createElement(type === ElementType.AUDIO ? 'audio' : 'video');
-      media.preload = 'metadata';
-      const finish = (value: number | null) => {
-        clearTimeout(timeout); media.onloadedmetadata = media.ondurationchange = media.onerror = null;
-        media.removeAttribute('src'); media.load(); resolve(value);
-      };
-      const timeout = window.setTimeout(() => finish(null), 10000);
-      const tryResolve = () => { if (Number.isFinite(media.duration) && media.duration > 0) finish(media.duration); };
-      media.onloadedmetadata = media.ondurationchange = tryResolve;
-      media.onerror = () => finish(null);
-      media.src = src;
-    });
-  };
-
-  const handleAddAssetToTrack = async (assetId: string, trackId: number, startTime: number) => {
-    const asset = await getAssetById(assetId);
-    if (asset) {
-      const url = URL.createObjectURL(asset.blob);
-      handleAddElement(asset.type, { src: url, name: asset.name, assetId }, trackId, startTime);
-    }
-  };
-
-  const loadVideoMetadata = (src: string): Promise<{ duration: number | null; width: number | null; height: number | null; hasAudio: boolean }> => {
-    return new Promise((resolve) => {
-      const video = document.createElement('video');
-      let settled = false;
-
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        const hasAudio =
-          Boolean((video as any).mozHasAudio) ||
-          (((video as any).webkitAudioDecodedByteCount ?? 0) > 0) ||
-          (((video as any).audioTracks?.length ?? 0) > 0);
-
-        const metadata = {
-          duration: Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null,
-          width: video.videoWidth || null,
-          height: video.videoHeight || null,
-          hasAudio
-        };
-        clearTimeout(timeout); video.onloadedmetadata = video.oncanplay = video.onerror = null;
-        video.removeAttribute('src'); video.load();
-        resolve(metadata);
-      };
-
-      const timeout = window.setTimeout(finish, 4000);
-      video.preload = 'metadata';
-      video.muted = true;
-      video.src = src;
-      video.onloadedmetadata = finish;
-      video.oncanplay = finish;
-      video.onerror = finish;
-    });
   };
 
   const createTrackRecord = (id: number, type: Track['type']): Track => ({
@@ -897,11 +870,8 @@ function App() {
   };
 
   const handleAddElement = async (type: ElementType, customProps?: any, overrideTrackId?: number, overrideStartTime?: number) => {
-    saveToHistory();
-    const id = Math.random().toString(36).substr(2, 9);
-    const startTime = overrideStartTime !== undefined ? overrideStartTime : project.currentTime;
-    const tracksSnapshot = [...project.tracks].sort((a, b) => a.id - b.id);
-    const elementsSnapshot = [...project.elements];
+    const id = crypto.randomUUID();
+    const startTime = Math.max(0, overrideStartTime ?? latestProject.current.currentTime);
 
     let defaultProps: ElementProps = {};
     let width = 20;
@@ -927,7 +897,7 @@ function App() {
         break;
       case ElementType.VIDEO:
         name = customProps?.name || "Video Clip";
-        defaultProps = { src: customProps?.src, volume: 1, isMuted: false, mediaFitMode: 'fit' };
+        defaultProps = { src: customProps?.src, volume: 1, isMuted: false, mediaFitMode: 'fit', hasSourceAudio: customProps?.hasAudio };
         width = 100; height = 100;
         duration = 10;
         break;
@@ -949,138 +919,185 @@ function App() {
         break;
     }
 
-    let videoHasAudio = false;
-    if (type === ElementType.VIDEO && customProps?.src) {
-      const metadata = await loadVideoMetadata(customProps.src);
-      if (metadata.duration) duration = metadata.duration;
-      if (metadata.width && metadata.height) {
-        const sourceAspectRatio = metadata.width / metadata.height;
-        const layout = getMediaFrameLayout(
-          sourceAspectRatio,
-          parseAspectRatio(previewAspectRatio),
-          defaultProps.mediaFitMode
-        );
-        width = layout.width;
-        height = layout.height;
-        defaultProps = {
-          ...defaultProps,
-          sourceWidth: metadata.width,
-          sourceHeight: metadata.height,
-          sourceAspectRatio,
-          mediaZoom: 1
-        };
-      }
-      videoHasAudio = customProps?.forceLinkedAudio ?? true;
-    } else if (type === ElementType.IMAGE && customProps?.src) {
-      const dimensions = await loadMediaDimensions(customProps.src, type);
-      if (dimensions?.width && dimensions?.height) {
-        const sourceAspectRatio = dimensions.width / dimensions.height;
-        const layout = getMediaFrameLayout(
-          sourceAspectRatio,
-          parseAspectRatio(previewAspectRatio),
-          defaultProps.mediaFitMode
-        );
-        width = layout.width;
-        height = layout.height;
-
-        defaultProps = {
-          ...defaultProps,
-          sourceWidth: dimensions.width,
-          sourceHeight: dimensions.height,
-          sourceAspectRatio,
-          mediaZoom: 1
-        };
-      }
-    } else if (type === ElementType.AUDIO && customProps?.src) {
-      const mediaDuration = await loadMediaDuration(customProps.src, type);
-      if (mediaDuration) duration = mediaDuration;
+    const metadata = customProps?.metadata as MediaMetadata | undefined;
+    const range = customProps?.range as SourceRange | undefined;
+    const mediaOffset = range?.start ?? 0;
+    if (metadata?.duration) {
+      defaultProps.sourceDuration = metadata.duration;
+      duration = range ? Math.min(metadata.duration, range.end) - mediaOffset : metadata.duration;
     }
-
-    const desiredTrackType: Track['type'] = type === ElementType.AUDIO ? 'audio' : 'video';
-    let trackId = findAvailableTrackId(tracksSnapshot, elementsSnapshot, desiredTrackType, startTime, duration, overrideTrackId);
-    const tracksToAdd: Track[] = [];
-
-    if (trackId === null) {
-      trackId = (tracksSnapshot.length > 0 ? Math.max(...tracksSnapshot.map(t => t.id)) : -1) + 1;
-      tracksToAdd.push(createTrackRecord(trackId, desiredTrackType));
-    }
-
-    const newElements: EditorElement[] = [{
-      id,
-      type,
-      trackId,
-      name,
-      startTime,
-      duration,
-      mediaOffset: 0,
-      x: type === ElementType.VIDEO || type === ElementType.IMAGE ? (100 - width) / 2 : 50 - (width / 2),
-      y: type === ElementType.VIDEO || type === ElementType.IMAGE ? (100 - height) / 2 : 50 - (height / 2),
-      width,
-      height,
-      rotation: 0,
-      zIndex: project.elements.length,
-      lockAspectRatio: type === ElementType.VIDEO || type === ElementType.IMAGE,
-      props: defaultProps,
-      ...(customProps?.assetId && { assetId: customProps.assetId })
-    } as EditorElement];
-
-    if (type === ElementType.VIDEO && customProps?.src && videoHasAudio) {
-      let audioTrackId = findAvailableTrackId(
-        [...tracksSnapshot, ...tracksToAdd],
-        [...elementsSnapshot, ...newElements],
-        'audio',
-        startTime,
-        duration
-      );
-
-      if (audioTrackId === null) {
-        audioTrackId = ([...tracksSnapshot, ...tracksToAdd].length > 0 ? Math.max(...[...tracksSnapshot, ...tracksToAdd].map(t => t.id)) : -1) + 1;
-        tracksToAdd.push(createTrackRecord(audioTrackId, 'audio'));
-      }
-
-      const groupId = Math.random().toString(36).substr(2, 9);
-      newElements[0] = {
-        ...newElements[0],
-        groupId,
-        props: {
-          ...newElements[0].props,
-          isMuted: true
-        }
-      };
-
-      newElements.push({
-        id: Math.random().toString(36).substr(2, 9),
-        type: ElementType.AUDIO,
-        trackId: audioTrackId,
-        name: `${name} (Audio)`,
-        startTime,
-        duration,
-        mediaOffset: 0,
-        x: 0,
-        y: 0,
-        width: 0,
-        height: 0,
-        rotation: 0,
-        zIndex: project.elements.length + 1,
-        groupId,
-        props: {
-          src: customProps.src,
-          volume: 1,
-          isMuted: false
-        },
-        ...(customProps?.assetId && { assetId: customProps.assetId })
+    if (metadata?.width && metadata?.height) {
+      const sourceAspectRatio = metadata.width / metadata.height;
+      const layout = getMediaFrameLayout(sourceAspectRatio, parseAspectRatio(previewAspectRatio), defaultProps.mediaFitMode);
+      width = layout.width;
+      height = layout.height;
+      Object.assign(defaultProps, {
+        sourceWidth: metadata.width, sourceHeight: metadata.height, sourceAspectRatio, mediaZoom: 1
       });
     }
 
-    setProject(prev => ({
-      ...prev,
-      tracks: tracksToAdd.length > 0 ? normalizeTrackTypes([...prev.tracks, ...tracksToAdd].sort((a, b) => a.id - b.id)) : prev.tracks,
-      duration: Math.max(prev.duration, ...newElements.map(element => element.startTime + element.duration)),
-      elements: [...prev.elements, ...newElements],
-      selectedElementId: newElements[0].id,
-      selectedElementIds: newElements[0].groupId ? newElements.map(element => element.id) : [newElements[0].id]
-    }));
+    saveToHistory();
+    setProject(prev => {
+      const tracksSnapshot = prev.tracks;
+      const elementsSnapshot = prev.elements;
+      const desiredTrackType: Track['type'] = type === ElementType.AUDIO ? 'audio' : 'video';
+      let trackId = findAvailableTrackId(tracksSnapshot, elementsSnapshot, desiredTrackType, startTime, duration, overrideTrackId);
+      const tracksToAdd: Track[] = [];
+
+      if (trackId === null) {
+        trackId = (tracksSnapshot.length > 0 ? Math.max(...tracksSnapshot.map(t => t.id)) : -1) + 1;
+        tracksToAdd.push(createTrackRecord(trackId, desiredTrackType));
+      }
+
+      const newElements: EditorElement[] = [{
+        id,
+        type,
+        trackId,
+        name,
+        startTime,
+        duration,
+        mediaOffset,
+        x: type === ElementType.VIDEO || type === ElementType.IMAGE ? (100 - width) / 2 : 50 - (width / 2),
+        y: type === ElementType.VIDEO || type === ElementType.IMAGE ? (100 - height) / 2 : 50 - (height / 2),
+        width,
+        height,
+        rotation: 0,
+        zIndex: prev.elements.length,
+        lockAspectRatio: type === ElementType.VIDEO || type === ElementType.IMAGE,
+        props: defaultProps,
+        ...(customProps?.assetId && { assetId: customProps.assetId })
+      } as EditorElement];
+
+      if (type === ElementType.VIDEO && customProps?.src && customProps.hasAudio) {
+        let audioTrackId = findAvailableTrackId(
+          [...tracksSnapshot, ...tracksToAdd],
+          [...elementsSnapshot, ...newElements],
+          'audio',
+          startTime,
+          duration
+        );
+
+        if (audioTrackId === null) {
+          audioTrackId = ([...tracksSnapshot, ...tracksToAdd].length > 0 ? Math.max(...[...tracksSnapshot, ...tracksToAdd].map(t => t.id)) : -1) + 1;
+          tracksToAdd.push(createTrackRecord(audioTrackId, 'audio'));
+        }
+
+        const groupId = id;
+        newElements[0] = {
+          ...newElements[0],
+          groupId,
+          props: {
+            ...newElements[0].props,
+            isMuted: true
+          }
+        };
+
+        newElements.push({
+          id: id + '-audio',
+          type: ElementType.AUDIO,
+          trackId: audioTrackId,
+          name: `${name} (Audio)`,
+          startTime,
+          duration,
+          mediaOffset,
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+          rotation: 0,
+          zIndex: prev.elements.length + 1,
+          groupId,
+          props: {
+            src: customProps.src,
+            sourceDuration: defaultProps.sourceDuration,
+            volume: 1,
+            isMuted: false
+          },
+          ...(customProps?.assetId && { assetId: customProps.assetId })
+        });
+      }
+
+      return {
+        ...prev,
+        tracks: tracksToAdd.length > 0 ? normalizeTrackTypes([...prev.tracks, ...tracksToAdd].sort((a, b) => a.id - b.id)) : prev.tracks,
+        duration: Math.max(prev.duration, startTime + duration),
+        elements: [...prev.elements, ...newElements],
+        selectedElementId: newElements[0].id,
+        selectedElementIds: newElements.map(element => element.id)
+      };
+    });
   };
+
+  const getAssetMetadata = (asset: MediaAsset) => {
+    let metadata = assetMetadata.current.get(asset.id);
+    if (!metadata) {
+      metadata = probeMedia(getAssetUrl(asset), asset.type, asset.blob).then(async metadata => ({
+        ...metadata,
+        hasAudio: asset.type === ElementType.VIDEO
+          ? await readVideoAudioTrack(asset.blob).catch(() => metadata.hasAudio)
+          : metadata.hasAudio
+      })).catch(error => {
+        assetMetadata.current.delete(asset.id);
+        throw error;
+      });
+      assetMetadata.current.set(asset.id, metadata);
+    }
+    return metadata;
+  };
+
+  const handleAddAssetToTrack = async (assetId: string, trackId?: number, time = latestProject.current.currentTime, range?: SourceRange) => {
+    const generation = timelineGeneration.current;
+    const pending = pendingAssets.current;
+    pending.set(assetId, (pending.get(assetId) ?? 0) + 1);
+    try {
+      const asset = await getAssetById(assetId);
+      if (!asset) throw new Error('This media is no longer in the project library.');
+      const src = getAssetUrl(asset);
+      const metadata = await getAssetMetadata(asset);
+      if (generation !== timelineGeneration.current) return false;
+      if (range && (!metadata.duration || range.start < 0 || range.start >= Math.min(metadata.duration, range.end))) {
+        throw new Error('Set a source range with the out point after the in point.');
+      }
+      await handleAddElement(asset.type, { src, metadata, hasAudio: metadata.hasAudio, range, name: asset.name, assetId }, trackId, time);
+      return true;
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Could not add media to the timeline.');
+      return false;
+    } finally {
+      const count = pending.get(assetId)! - 1;
+      if (count) pending.set(assetId, count);
+      else pending.delete(assetId);
+    }
+  };
+
+  const handleInsertSource = async (clip: SourceClip, range?: SourceRange) => {
+    if (clip.assetId && await handleAddAssetToTrack(clip.assetId, undefined, latestProject.current.currentTime, range) && isMobile) {
+      setFloatingPanel(null);
+      setActiveMobileTab('timeline');
+    }
+  };
+
+  const handlePreviewAsset = (asset: MediaAsset) => {
+    setSourceClip({ src: getAssetUrl(asset), assetId: asset.id, name: asset.name, type: asset.type });
+    if (isMobile) setFloatingPanel('source');
+    else setActiveRightTab('source');
+    void getAssetMetadata(asset).then(({ duration }) => {
+      setSourceClip(clip => clip?.assetId === asset.id ? { ...clip, duration } : clip);
+    }).catch(() => {});
+  };
+
+  const handleRemovedAsset = (assetId: string) => {
+    const url = assetUrls.current.get(assetId);
+    if (url) URL.revokeObjectURL(url);
+    assetUrls.current.delete(assetId);
+    assetMetadata.current.delete(assetId);
+    historyManager.forgetAsset(assetId);
+    if (sourceClip?.assetId === assetId) setSourceClip(null);
+    setClipboardClips(clips => clips.filter(clip => clip.assetId !== assetId));
+  };
+
+  const assetInUse = (assetId: string) => pendingAssets.current.has(assetId) ||
+    latestProject.current.elements.some(clip => clip.assetId === assetId);
 
   const handleSelectElement = (id: string | null) => {
     setProject(prev => ({
@@ -1114,11 +1131,57 @@ function App() {
     });
   };
 
+  const handleUpdateTrack = (id: number, updates: Partial<Track>) => {
+    saveToHistory();
+    setProject(prev => ({ ...prev, tracks: prev.tracks.map(track => track.id === id ? { ...track, ...updates } : track) }));
+  };
+
+  const handleSelectClips = (ids: string[]) =>
+    setProject(prev => ({ ...prev, selectedElementId: ids[0] ?? null, selectedElementIds: ids }));
+
+  const handleTimelineEdit = (updates: [string, Partial<EditorElement>][], first: boolean) => {
+    if (first) saveToHistory();
+    const byId = new Map(updates);
+    setProject(prev => {
+      const elements = prev.elements.map(clip => byId.has(clip.id) ? { ...clip, ...byId.get(clip.id) } : clip);
+      return { ...prev, elements, duration: Math.max(INITIAL_DURATION, timelineEnd(elements)) };
+    });
+  };
+
   const handleUpdateElement = (id: string, updates: Partial<EditorElement>) => {
     setProject(prev => ({
       ...prev,
-      elements: prev.elements.map(el => el.id === id ? { ...el, ...updates } : el)
+      elements: prev.elements.map(clip =>
+        clip.id === id && !prev.tracks.find(track => track.id === clip.trackId)?.isLocked ? { ...clip, ...updates } : clip)
     }));
+  };
+
+  const handlePropertyUpdate = (id: string, updates: Partial<EditorElement>) => {
+    const clip = project.elements.find(element => element.id === id);
+    if (!clip || !editableSelection.some(element => element.id === id)) return;
+    const timing: Partial<ElementProps> = {};
+    for (const key of ['playbackRate', 'isReversed', 'isFreezeFrame'] as const) {
+      if (updates.props && updates.props[key] !== clip.props[key]) Object.assign(timing, { [key]: updates.props[key] });
+    }
+    if (!Object.keys(timing).length) {
+      saveToHistory();
+      handleUpdateElement(id, updates);
+      return;
+    }
+    const linked = selectedClips(project.elements, [id], project.tracks, true)
+      .filter(element => element.id === id || !!clip.assetId && clip.assetId === element.assetId);
+    const durations = linked.map(element => timing.playbackRate
+      ? element.duration * (element.props.playbackRate ?? 1) / timing.playbackRate : element.duration);
+    saveToHistory();
+    setProject(prev => {
+      const elements = prev.elements.map(element => {
+        const index = linked.findIndex(item => item.id === element.id);
+        if (index < 0) return element;
+        return { ...element, ...(element.id === id ? updates : {}), duration: durations[index],
+          props: { ...(element.id === id ? updates.props : element.props), ...timing } };
+      });
+      return { ...prev, elements, duration: Math.max(INITIAL_DURATION, timelineEnd(elements)) };
+    });
   };
 
   const handleDeleteElement = (id: string) => {
@@ -1133,89 +1196,24 @@ function App() {
     }));
   };
 
-  const handleSplit = () => {
+  const splitAt = (time: number, ids: string[]) => {
+    const clips = splittableClips(project.elements, project.tracks, time, ids);
+    if (!clips.length) return;
     saveToHistory();
-    const time = project.currentTime;
-    setProject(prev => {
-      const newElements = [...prev.elements];
-      let modified = false;
-
-      prev.elements.forEach(el => {
-        if (prev.tracks.find(track => track.id === el.trackId)?.isLocked) return;
-        if (time > el.startTime && time < el.startTime + el.duration) {
-          // If selection exists, only split selected elements.
-          // If no selection, split all elements under playhead (Razor/Blade behavior).
-          if (prev.selectedElementIds.length > 0) {
-            if (!prev.selectedElementIds.includes(el.id)) return;
-          }
-
-          modified = true;
-          const splitPointRelative = time - el.startTime;
-          const originalDuration = el.duration;
-          const leftDuration = splitPointRelative;
-          const rightDuration = originalDuration - leftDuration;
-          const newId = Math.random().toString(36).substr(2, 9);
-
-          const rightPart: EditorElement = {
-            ...el,
-            id: newId,
-            startTime: time,
-            duration: rightDuration,
-            mediaOffset: el.mediaOffset + leftDuration,
-            name: el.name + " (Copy)",
-            groupId: undefined
-          };
-
-          const index = newElements.findIndex(e => e.id === el.id);
-          newElements[index] = { ...el, duration: leftDuration, groupId: undefined };
-          newElements.push(rightPart);
-        }
-      });
-      return modified
-        ? {
-          ...prev,
-          elements: newElements,
-          selectedElementId: null,
-          selectedElementIds: []
-        }
-        : prev;
-    });
+    setProject(prev => ({
+      ...prev, elements: splitClips(prev.elements, clips, time),
+      selectedElementId: null, selectedElementIds: []
+    }));
   };
-
-  const handleSplitElement = useCallback((elementId: string, time: number) => {
-    saveToHistory();
-    setProject(prev => {
-      const el = prev.elements.find(e => e.id === elementId);
-      if (!el || prev.tracks.find(track => track.id === el.trackId)?.isLocked || time <= el.startTime || time >= el.startTime + el.duration) return prev;
-
-      const splitPointRelative = time - el.startTime;
-      const leftDuration = splitPointRelative;
-      const rightDuration = el.duration - leftDuration;
-      const newId = Math.random().toString(36).substr(2, 9);
-
-      const rightPart: EditorElement = {
-        ...el,
-        id: newId,
-        startTime: time,
-        duration: rightDuration,
-        mediaOffset: el.mediaOffset + leftDuration,
-        name: el.name + " (Copy)",
-        groupId: undefined
-      };
-
-      const newElements = prev.elements.map(e => e.id === el.id ? { ...e, duration: leftDuration, groupId: undefined } : e);
-      newElements.push(rightPart);
-      return { ...prev, elements: newElements };
-    });
-  }, [saveToHistory]);
-
-  const handleBladeAction = useCallback(() => {
-    handleSplit();
-    setToolMode('pointer');
-  }, [handleSplit]);
+  const canSplit = splittableClips(project.elements, project.tracks, project.currentTime, selectionIds).length > 0;
+  const handleSplit = () => splitAt(project.currentTime, selectionIds);
+  const handleSplitElement = (id: string, time: number) => splitAt(time, [id]);
 
   // Split Audio from Video - extracts audio to a new track below the video
   const handleSplitAudio = (videoElementId: string) => {
+    const video = project.elements.find(clip => clip.id === videoElementId);
+    if (!video || video.props.hasSourceAudio === false || video.props.isMuted || project.tracks.find(track => track.id === video.trackId)?.isLocked) return;
+    saveToHistory();
     setProject(prev => {
       const videoElement = prev.elements.find(el => el.id === videoElementId);
       if (!videoElement || videoElement.type !== ElementType.VIDEO) {
@@ -1281,6 +1279,10 @@ function App() {
         zIndex: updatedElements.length, // Add zIndex
         props: {
           src: videoElement.props.src,
+          sourceDuration: videoElement.props.sourceDuration,
+          playbackRate: videoElement.props.playbackRate,
+          isReversed: videoElement.props.isReversed,
+          isFreezeFrame: videoElement.props.isFreezeFrame,
           volume: videoElement.props.volume ?? 1,
           isMuted: false
         },
@@ -1305,58 +1307,15 @@ function App() {
         ...prev,
         tracks: updatedTracks,
         elements: finalElements,
-        selectedElementId: newAudioId // Select the new audio element
-      };
-    });
-  };
-
-  // Insert a new track at a specific position (between tracks)
-  const handleInsertTrack = (afterTrackId: number) => {
-    saveToHistory();
-    setProject(prev => {
-      const newTrackId = afterTrackId + 1;
-
-      // Shift all tracks with id > afterTrackId up by 1
-      const updatedTracks = prev.tracks.map(track => {
-        if (track.id > afterTrackId) {
-          return { ...track, id: track.id + 1 };
-        }
-        return track;
-      });
-
-      // Update elements on shifted tracks
-      const updatedElements = prev.elements.map(el => {
-        if (el.trackId > afterTrackId) {
-          return { ...el, trackId: el.trackId + 1 };
-        }
-        return el;
-      });
-
-      // Create the new track with proper naming
-      const newLayerNumber = prev.tracks.length + 1;
-      const newTrack: Track = {
-        id: newTrackId,
-        name: `Video ${newLayerNumber}`,
-        isVisible: true,
-        isLocked: false,
-        type: 'video'
-      };
-
-      // Insert the new track
-      updatedTracks.push(newTrack);
-      updatedTracks.sort((a, b) => a.id - b.id);
-
-      return {
-        ...prev,
-        tracks: normalizeTrackTypes(updatedTracks),
-        elements: updatedElements
+        selectedElementId: newAudioId,
+        selectedElementIds: [newAudioId]
       };
     });
   };
 
   // Delete a track and all its elements
   const handleDeleteTrack = (trackId: number) => {
-    if (project.tracks.find(track => track.id === trackId)?.isLocked) return;
+    if (project.tracks.length <= 1 || project.tracks.find(track => track.id === trackId)?.isLocked) return;
     saveToHistory();
     setProject(prev => {
       // Don't allow deleting if only one track remains
@@ -1370,108 +1329,35 @@ function App() {
       // Remove the track
       const remainingTracks = prev.tracks.filter(t => t.id !== trackId);
 
-      // Renormalize track IDs and rename sequentially
-      // Sort by current ID first to maintain order
-      remainingTracks.sort((a, b) => a.id - b.id);
-
-      const updatedTracks = remainingTracks.map((track, index) => ({
-        ...track,
-        id: index + 1,
-        name: `Layer ${index + 1}`
-      }));
-
-      // Create a mapping from old track IDs to new track IDs
-      const idMapping = new Map<number, number>();
-      remainingTracks.forEach((track, index) => {
-        idMapping.set(track.id, index + 1);
-      });
-
-      // Update element track IDs using the mapping
-      const updatedElements = remainingElements.map(el => ({
-        ...el,
-        trackId: idMapping.get(el.trackId) ?? el.trackId
-      }));
-
       return {
         ...prev,
-        tracks: normalizeTrackTypes(updatedTracks),
-        elements: updatedElements,
+        tracks: normalizeTrackTypes(remainingTracks),
+        elements: remainingElements,
+        duration: Math.max(INITIAL_DURATION, timelineEnd(remainingElements)),
         selectedElementId: null,
         selectedElementIds: []
       };
     });
   };
 
-  // Close all gaps between clips - slides clips left to remove empty space
-  const handleCloseGaps = () => {
-    saveToHistory();
-    setProject(prev => {
-      // Group elements by track
-      const elementsByTrack = new Map<number, EditorElement[]>();
-      prev.elements.forEach(el => {
-        const trackElements = elementsByTrack.get(el.trackId) || [];
-        trackElements.push(el);
-        elementsByTrack.set(el.trackId, trackElements);
-      });
-
-      // Process each track independently
-      const updatedElements = prev.elements.map(el => {
-        if (prev.tracks.find(track => track.id === el.trackId)?.isLocked) return el;
-        const trackElements = elementsByTrack.get(el.trackId) || [];
-        // Sort elements on this track by start time
-        const sorted = [...trackElements].sort((a, b) => a.startTime - b.startTime);
-
-        // Find this element's position in the sorted list
-        const index = sorted.findIndex(e => e.id === el.id);
-
-        if (index === 0) {
-          // First element on track - move to time 0
-          return { ...el, startTime: 0 };
-        } else {
-          // Calculate new start time based on previous element's end
-          const prevElement = sorted[index - 1];
-          const prevEnd = prevElement.startTime + prevElement.duration;
-
-          // Only move if there's a gap
-          if (el.startTime > prevEnd) {
-            // But we need to recalculate based on potentially moved previous elements
-            // For a proper implementation, we do this in order
-            let newStartTime = 0;
-            for (let i = 0; i < index; i++) {
-              newStartTime += sorted[i].duration;
-            }
-            return { ...el, startTime: newStartTime };
-          }
-          return el;
-        }
-      });
-
-      return {
-        ...prev,
-        elements: updatedElements
-      };
+  const closeTimeRanges = (ranges: [number, number][]) => {
+    if (!ranges.length) return;
+    const locked = new Set(project.tracks.filter(track => track.isLocked).map(track => track.id));
+    const patches = project.elements.flatMap(clip => {
+      const shift = ranges.reduce((total, [start, end]) => total + (end <= clip.startTime + 1e-7 ? end - start : 0), 0);
+      return shift > 0 ? [[clip.id, { startTime: Math.max(0, clip.startTime - shift) }] as [string, Partial<EditorElement>]] : [];
     });
+    // Sequence gaps shift all later tracks together, or leave the sequence intact if a locked clip would move.
+    if (project.elements.some(clip => locked.has(clip.trackId) && patches.some(([id]) => id === clip.id))) return;
+    handleTimelineEdit(patches, true);
   };
 
-  const handleCloseGap = (trackId: number, gapStart: number, gapEnd: number) => {
-    if (project.tracks.find(track => track.id === trackId)?.isLocked) return;
-    const gapDuration = Math.max(0, gapEnd - gapStart);
-    if (gapDuration <= 0) return;
-
-    saveToHistory();
-    setProject(prev => ({
-      ...prev,
-      elements: prev.elements.map(el => {
-        if (el.trackId !== trackId || el.startTime < gapEnd) {
-          return el;
-        }
-        return {
-          ...el,
-          startTime: Math.max(gapStart, el.startTime - gapDuration)
-        };
-      })
-    }));
-  };
+  const sequenceGaps = () => emptySequenceRanges(project.elements).filter(([, end]) =>
+    !project.elements.some(clip => clip.startTime >= end && project.tracks.some(track => track.id === clip.trackId && track.isLocked))
+  );
+  const handleCloseGaps = () => closeTimeRanges(sequenceGaps());
+  const handleCloseGap = (_trackId: number, gapStart: number, gapEnd: number) =>
+    closeTimeRanges(sequenceGaps().filter(([start, end]) => start >= gapStart - 1e-7 && end <= gapEnd + 1e-7));
 
   // Timeline Markers Handlers
   const handleAddMarker = (time: number) => {
@@ -1560,14 +1446,11 @@ function App() {
   const handleSaveProject = async () => {
     try {
       await saveProjectToFile(
-        project.elements,
-        project.tracks,
-        project.markers,
-        'motion-labs-project'
+        { elements: project.elements, tracks: project.tracks, markers: project.markers, aspectRatio: previewAspectRatio }
       );
     } catch (error) {
       console.error('Failed to save project:', error);
-      alert('Failed to save project. Please try again.');
+      alert(error instanceof Error ? error.message : 'Failed to save project.');
     }
   };
 
@@ -1575,42 +1458,58 @@ function App() {
    * Load a project from a .motionlabs file
    * Replaces the current project with the loaded one
    */
+  const handleNewProject = () => {
+    if (project.elements.length && !confirm('Start a new timeline? You can undo this or save a project backup first.')) return;
+    timelineGeneration.current++;
+    saveToHistory();
+    setProject(prev => ({ ...prev, elements: [], tracks: normalizeTrackTypes(DEFAULT_TRACKS), markers: [],
+      selectedElementId: null, selectedElementIds: [], currentTime: 0, duration: INITIAL_DURATION, isPlaying: false }));
+    setPreviewAspectRatio('16:9');
+    setSourceClip(null);
+    setFloatingPanel(null);
+  };
+
   const handleLoadProject = async () => {
-    // Confirm before loading (will replace current project)
-    if (project.elements.length > 0) {
-      const confirmed = confirm(
-        'Loading a project will replace your current work. Continue?'
-      );
-      if (!confirmed) return;
-    }
+    const file = await openProjectFilePicker();
+    if (!file) return;
+    if (latestProject.current.elements.length && !confirm('Opening this project will replace the current timeline. Continue?')) return;
 
     try {
-      const loadedProject = await openProjectFilePicker();
-      if (loadedProject) {
-        // Save current state to history before replacing
-        saveToHistory();
-
-        // Update project with loaded data
-        setProject(prev => ({
-          ...prev,
-          elements: loadedProject.elements,
-          tracks: normalizeTrackTypes(loadedProject.tracks.length > 0 ? loadedProject.tracks : DEFAULT_TRACKS),
-          markers: loadedProject.markers || [],
-          selectedElementId: null,
-          currentTime: 0
-        }));
-
-        // Also save to IndexedDB for persistence
-        await saveProjectState(loadedProject.elements, loadedProject.tracks);
-      }
+      const loaded = await loadProjectFromFile(file);
+      timelineGeneration.current++;
+      const elements = restoreMedia(loaded.elements, loaded.assets);
+      saveToHistory();
+      setProject(prev => ({
+        ...prev,
+        elements,
+        tracks: normalizeTrackTypes(loaded.tracks.length ? loaded.tracks : DEFAULT_TRACKS),
+        markers: loaded.markers ?? [],
+        selectedElementId: null,
+        selectedElementIds: [],
+        duration: Math.max(INITIAL_DURATION, timelineEnd(elements)),
+        isPlaying: false,
+        currentTime: 0
+      }));
+      setPreviewAspectRatio(loaded.aspectRatio ?? '16:9');
+      setSourceClip(null);
+      setMediaVersion(version => version + 1);
     } catch (error) {
-      console.error('Failed to load project:', error);
-      alert('Failed to load project. Please ensure the file is valid.');
+      alert(error instanceof Error ? error.message : 'Failed to open project.');
     }
+  };
+
+  const assetPanelProps = {
+    onAddElement: handleAddElement,
+    onPreviewAsset: handlePreviewAsset,
+    onRemoveAsset: handleRemovedAsset,
+    isAssetInUse: assetInUse,
+    mediaVersion,
+    onOpenSettings: () => setIsSettingsOpen(true)
   };
 
   const selectedElement = project.elements.find(el => el.id === project.selectedElementId) || null;
 
+  const effectTarget = selectedElement && editableSelection.some(clip => clip.id === selectedElement.id) ? selectedElement : null;
   const showProperties = () => { setActiveRightTab('properties'); if (isMobile) setActiveMobileTab('properties'); };
   const fitTimeline = () => {
     const width = document.querySelector('.timeline-panel')?.clientWidth || window.innerWidth;
@@ -1638,7 +1537,7 @@ function App() {
       { label: 'Duplicate', shortcut: 'D', action: handleDuplicateSelection, disabled: !editableSelection.length },
       { label: 'Delete', shortcut: 'Delete', action: () => handleDeleteSelection(), disabled: !editableSelection.length },
       { label: 'Ripple delete', shortcut: '⇧ Delete', action: () => handleDeleteSelection(true), disabled: !canRippleDelete(project.elements, editableSelection) },
-      { label: 'Split at playhead', shortcut: '⌘/Ctrl K', action: handleSplit, disabled: !project.elements.some(clip => !project.tracks.find(track => track.id === clip.trackId)?.isLocked && (!selectionIds.length || selectionIds.includes(clip.id)) && clip.startTime < project.currentTime && clip.startTime + clip.duration > project.currentTime) },
+      { label: 'Split at playhead', shortcut: '⌘/Ctrl K', action: handleSplit, disabled: !canSplit },
       { label: 'Speed and duration controls', action: showProperties, disabled: !selectedElement },
       { label: 'Group clips', action: () => handleGroupElements(editableSelection.map(clip => clip.id)), disabled: editableSelection.length < 2 },
       { label: 'Ungroup clips', action: () => { saveToHistory(); setProject(prev => ({ ...prev, elements: prev.elements.map(clip => editableSelection.some(selected => selected.id === clip.id) ? { ...clip, groupId: undefined } : clip) })); }, disabled: !editableSelection.some(clip => clip.groupId) }
@@ -1648,7 +1547,7 @@ function App() {
       { label: 'Add audio track', action: () => { saveToHistory(); setProject(prev => ({ ...prev, tracks: normalizeTrackTypes([...prev.tracks, createTrackRecord(Math.max(-1, ...prev.tracks.map(track => track.id)) + 1, 'audio')]) })); } },
       { label: 'Delete selected clip’s track', action: () => selectedElement && handleDeleteTrack(selectedElement.trackId), disabled: !selectedElement || project.tracks.length <= 1 || !!project.tracks.find(track => track.id === selectedElement?.trackId)?.isLocked },
       { label: 'Snap in timeline', checked: snapEnabled, action: () => setSnapEnabled(value => !value) },
-      { label: 'Close gaps', action: handleCloseGaps, disabled: !project.elements.length }
+      { label: 'Close gaps', action: handleCloseGaps, disabled: !sequenceGaps().length }
     ],
     Markers: [
       { label: 'Add marker', shortcut: 'M', action: () => handleAddMarker(project.currentTime) },
@@ -1678,11 +1577,19 @@ function App() {
     Help: [{ label: 'Keyboard shortcuts', action: () => setShowKeyboardShortcuts(true) }]
   };
 
+  if (isRestoring) return (
+    <main className="editor-shell grid place-items-center bg-pp-darkest text-pp-text">
+      <div role="status">{storageStatus === 'error' ? 'Local project storage is unavailable. Reload to retry.' : 'Restoring project…'}</div>
+    </main>
+  );
+
   return (
     <div ref={appRef} className="editor-shell flex flex-col overflow-hidden bg-pp-darkest text-pp-text">
-      {/* Premiere Pro Menu Bar */}
+      <div className="sr-only" role="status" aria-label="Project autosave">{storageStatus === 'saving' ? 'Saving project' : storageStatus === 'saved' ? 'Project saved locally' : 'Autosave failed'}</div>
+      {storageStatus === 'error' && <div role="alert" className="bg-red-950 px-3 py-2 text-sm text-red-100">Project autosave failed. {storageError}</div>}
       <MenuBar
         commandMenus={commandMenus}
+        onNew={handleNewProject}
         onSave={handleSaveProject}
         onLoad={handleLoadProject}
         onExport={() => handleExport()}
@@ -1726,7 +1633,6 @@ function App() {
           <div className="compact-preview h-[40vh] shrink-0 border-b border-black/30 flex flex-col bg-pp-darkest relative min-w-0">
             <VideoPreview
               tracks={project.tracks}
-              ref={previewRef}
               currentTime={project.currentTime}
               isPlaying={project.isPlaying}
               elements={project.elements}
@@ -1734,30 +1640,29 @@ function App() {
               onSelectElement={handleSelectElement}
               onUpdateElement={handleUpdateElement}
               onTimeUpdate={handleSeek}
-              onDurationChange={handleUpdateDuration}
               togglePlay={togglePlay}
               aspectRatio={previewAspectRatio}
               onAspectRatioChange={applyPreviewAspectRatio}
               onResetSelectedMediaToFrame={resetSelectedMediaToFrame}
-              duration={project.duration}
-              onAddMedia={() => setActiveMobileTab('assets')}
+              duration={sequenceEnd}
+              onAudioLevels={setAudioLevels}
             />
           </div>
 
           <div className="compact-tools" aria-label="Quick editing actions">
             <button onClick={() => setActiveMobileTab('assets')}><PlusIcon /> Add media</button>
             <button onClick={() => handleAddElement(ElementType.TEXT)}><span aria-hidden="true">T</span> Add text</button>
-            <button onClick={handleSplit} disabled={!project.elements.some(el => project.currentTime > el.startTime && project.currentTime < el.startTime + el.duration)}><ScissorsIcon /> Split</button>
+            <button onClick={handleSplit} disabled={!canSplit}><ScissorsIcon /> Split</button>
             <button onClick={() => handleDeleteSelection()} disabled={!editableSelection.length}><TrashIcon /> Delete</button>
           </div>
 
           {activeMobileTab === 'assets' && (
             <div id="compact-panel" role="tabpanel" aria-label="Media" className="compact-panel flex-1 overflow-hidden bg-pp-dark">
               <AssetsPanel
+                {...assetPanelProps}
                 onAddElement={(type, props) => { void handleAddElement(type, props); setActiveMobileTab('timeline'); }}
-                onUploadMedia={handleUploadMedia}
+                onAddAsset={async id => { if (await handleAddAssetToTrack(id)) setActiveMobileTab('timeline'); }}
                 panelWidth={window.innerWidth}
-                onOpenSettings={() => setIsSettingsOpen(true)}
               />
             </div>
           )}
@@ -1781,16 +1686,16 @@ function App() {
               <div className="flex-1 overflow-y-auto">
                 {activeRightTab === 'properties' ? (
                   <PropertiesPanel
-                    element={selectedElement}
-                    onUpdate={handleUpdateElement}
+                    element={effectTarget}
+                    onUpdate={handlePropertyUpdate}
                     onDelete={handleDeleteElement}
                     onSplitAudio={handleSplitAudio}
                     frameAspectRatio={previewAspectRatio}
                   />
                 ) : (
                   <ColorPanel
-                    element={selectedElement}
-                    onUpdate={handleUpdateElement}
+                    element={effectTarget}
+                    onUpdate={handlePropertyUpdate}
                   />
                 )}
               </div>
@@ -1810,21 +1715,13 @@ function App() {
                 onToggleSelectElement={handleToggleSelectElement}
                 selectedElementId={project.selectedElementId}
                 selectedElementIds={project.selectedElementIds}
-                onUpdateElement={handleUpdateElement}
-                onSplit={handleSplit}
+                onEditClips={handleTimelineEdit}
+                onSelectClips={handleSelectClips}
                 pixelsPerSecond={pixelsPerSecond}
                 setPixelsPerSecond={setPixelsPerSecond}
                 onAddAsset={handleAddAssetToTrack}
-                onInsertTrack={handleInsertTrack}
                 onDeleteTrack={handleDeleteTrack}
-                onUpdateTrack={(id, updates) => {
-                  setProject(prev => ({
-                    ...prev,
-                    tracks: prev.tracks.map(t => t.id === id ? { ...t, ...updates } : t)
-                  }));
-                }}
-                rippleEditMode={rippleEditMode}
-                onToggleRippleEdit={() => setRippleEditMode(!rippleEditMode)}
+                onUpdateTrack={handleUpdateTrack}
                 snapEnabled={snapEnabled}
                 onToggleSnap={() => setSnapEnabled(!snapEnabled)}
                 onCloseGaps={handleCloseGaps}
@@ -1834,7 +1731,6 @@ function App() {
                 onUpdateMarker={handleUpdateMarker}
                 onDeleteMarker={handleDeleteMarker}
                 toolMode={toolMode}
-                setToolMode={setToolMode}
                 onSplitElement={handleSplitElement}
               />
             </div>
@@ -1878,22 +1774,20 @@ function App() {
                   {activeRightTab === 'source' ? (
                     <SourceMonitorPanel
                       clip={sourceClip}
-                      onInsertToTimeline={(clip) => {
-                        handleAddElement(clip.type, { src: clip.src, name: clip.name, assetId: clip.assetId });
-                      }}
+                      onInsertToTimeline={handleInsertSource}
                     />
                   ) : activeRightTab === 'properties' ? (
                     <PropertiesPanel
-                      element={selectedElement}
-                      onUpdate={handleUpdateElement}
+                      element={effectTarget}
+                      onUpdate={handlePropertyUpdate}
                       onDelete={handleDeleteElement}
                       onSplitAudio={handleSplitAudio}
                       frameAspectRatio={previewAspectRatio}
                     />
                   ) : (
                     <ColorPanel
-                      element={selectedElement}
-                      onUpdate={handleUpdateElement}
+                      element={effectTarget}
+                      onUpdate={handlePropertyUpdate}
                     />
                   )}
                 </div>
@@ -1914,7 +1808,6 @@ function App() {
                 <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                   <VideoPreview
                     tracks={project.tracks}
-                    ref={previewRef}
                     currentTime={project.currentTime}
                     isPlaying={project.isPlaying}
                     elements={project.elements}
@@ -1922,13 +1815,12 @@ function App() {
                     onSelectElement={handleSelectElement}
                     onUpdateElement={handleUpdateElement}
                     onTimeUpdate={handleSeek}
-                    onDurationChange={handleUpdateDuration}
                     togglePlay={togglePlay}
                     aspectRatio={previewAspectRatio}
                     onAspectRatioChange={applyPreviewAspectRatio}
                     onResetSelectedMediaToFrame={resetSelectedMediaToFrame}
-                    duration={project.duration}
-                    onAddMedia={() => { setActiveLeftBottomTab('project'); requestAnimationFrame(() => document.getElementById('media-import')?.click()); }}
+                    duration={sequenceEnd}
+                    onAudioLevels={setAudioLevels}
                   />
                 </div>
               </div>
@@ -1960,17 +1852,12 @@ function App() {
                 <div className="flex-1 overflow-hidden">
                   {activeLeftBottomTab === 'project' ? (
                     <AssetsPanel
-                      onAddElement={handleAddElement}
-                      onUploadMedia={handleUploadMedia}
-                      onPreviewClip={(clip) => {
-                        setSourceClip(clip);
-                        setActiveRightTab('source');
-                      }}
+                      {...assetPanelProps}
+                      onAddAsset={handleAddAssetToTrack}
                       panelWidth={leftPanelWidth}
-                      onOpenSettings={() => setIsSettingsOpen(true)}
                     />
                   ) : (
-                    <EffectsPanel />
+                    <EffectsPanel element={effectTarget} onApply={handlePropertyUpdate} />
                   )}
                 </div>
               </div>
@@ -1985,9 +1872,8 @@ function App() {
               {/* Tools Panel */}
               <ToolsPanel
                 activeTool={toolMode}
-                onToolChange={(tool) => {
-                  setToolMode(tool);
-                }}
+                onToolChange={setToolMode}
+                onAddText={() => { void handleAddElement(ElementType.TEXT); showProperties(); }}
               />
 
               {/* Timeline resize handle */}
@@ -2010,21 +1896,13 @@ function App() {
                   onToggleSelectElement={handleToggleSelectElement}
                   selectedElementId={project.selectedElementId}
                   selectedElementIds={project.selectedElementIds}
-                  onUpdateElement={handleUpdateElement}
-                  onSplit={handleSplit}
+                  onEditClips={handleTimelineEdit}
+                  onSelectClips={handleSelectClips}
                   pixelsPerSecond={pixelsPerSecond}
                   setPixelsPerSecond={setPixelsPerSecond}
                   onAddAsset={handleAddAssetToTrack}
-                  onInsertTrack={handleInsertTrack}
                   onDeleteTrack={handleDeleteTrack}
-                  onUpdateTrack={(id, updates) => {
-                    setProject(prev => ({
-                      ...prev,
-                      tracks: prev.tracks.map(t => t.id === id ? { ...t, ...updates } : t)
-                    }));
-                  }}
-                  rippleEditMode={rippleEditMode}
-                  onToggleRippleEdit={() => setRippleEditMode(!rippleEditMode)}
+                  onUpdateTrack={handleUpdateTrack}
                   snapEnabled={snapEnabled}
                   onToggleSnap={() => setSnapEnabled(!snapEnabled)}
                   onCloseGaps={handleCloseGaps}
@@ -2034,25 +1912,13 @@ function App() {
                   onUpdateMarker={handleUpdateMarker}
                   onDeleteMarker={handleDeleteMarker}
                   toolMode={toolMode}
-                  setToolMode={setToolMode}
                   onSplitElement={handleSplitElement}
                 />
               </div>
 
               {/* Audio Meters */}
               <div className="editor-panel audio-panel flex-none flex flex-col bg-pp-dark min-h-0 relative w-[112px]">
-                <AudioMixerPanel
-                  tracks={project.tracks}
-                  elements={project.elements}
-                  currentTime={project.currentTime}
-                  isPlaying={project.isPlaying}
-                  onUpdateTrack={(id, updates) => {
-                    setProject(prev => ({
-                      ...prev,
-                      tracks: prev.tracks.map(t => t.id === id ? { ...t, ...updates } : t)
-                    }));
-                  }}
-                />
+                <AudioMixerPanel levels={audioLevels} />
               </div>
             </div>
           </div>
@@ -2060,9 +1926,12 @@ function App() {
       )}
 
       {floatingPanel && <PanelDialog title={{ source: 'Source monitor', effects: 'Effects', audio: 'Audio mixer', rename: 'Rename clip' }[floatingPanel]} onClose={() => setFloatingPanel(null)}>
-        {floatingPanel === 'source' && <SourceMonitorPanel clip={sourceClip} onInsertToTimeline={clip => { void handleAddElement(clip.type, { src: clip.src, name: clip.name, assetId: clip.assetId }); }} />}
-        {floatingPanel === 'effects' && <EffectsPanel />}
-        {floatingPanel === 'audio' && <div className="floating-mixer flex justify-center flex-1"><AudioMixerPanel tracks={project.tracks} elements={project.elements} currentTime={project.currentTime} isPlaying={project.isPlaying} onUpdateTrack={(id, updates) => { saveToHistory(); setProject(prev => ({ ...prev, tracks: prev.tracks.map(track => track.id === id ? { ...track, ...updates } : track) })); }} /></div>}
+        {floatingPanel === 'source' && <SourceMonitorPanel clip={sourceClip} onInsertToTimeline={handleInsertSource} />}
+        {floatingPanel === 'effects' && <EffectsPanel element={effectTarget} onApply={handlePropertyUpdate} />}
+        {floatingPanel === 'audio' && <AudioMixerPanel levels={audioLevels}
+          tracks={project.tracks.filter(track => track.type === 'audio' || project.elements.some(clip =>
+            clip.trackId === track.id && clip.type === ElementType.VIDEO && !clip.props.isMuted && clip.props.hasSourceAudio !== false))}
+          onUpdateTrack={handleUpdateTrack} />}
         {floatingPanel === 'rename' && <form className="p-4 flex flex-col gap-3" onSubmit={event => {
           event.preventDefault(); if (!selectedElement || !renameValue.trim() || !editableSelection.some(clip => clip.id === selectedElement.id)) return;
           saveToHistory(); handleUpdateElement(selectedElement.id, { name: renameValue.trim() }); setFloatingPanel(null);

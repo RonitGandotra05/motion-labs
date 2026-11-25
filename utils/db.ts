@@ -1,4 +1,4 @@
-import { ElementType, EditorElement, Track } from "../types";
+import { ElementType, EditorElement, Marker, Track } from "../types";
 
 const DB_NAME = 'ReactFrameDB';
 const MEDIA_STORE = 'media_assets';
@@ -13,11 +13,11 @@ export interface MediaAsset {
   createdAt: number;
 }
 
-export interface ProjectData {
-  id: string; // Always 'current' for single project
+export interface ProjectSnapshot {
   elements: EditorElement[];
   tracks: Track[];
-  updatedAt: number;
+  markers?: Marker[];
+  aspectRatio?: string;
 }
 
 let database: Promise<IDBDatabase> | undefined;
@@ -49,38 +49,25 @@ export const initDB = (): Promise<IDBDatabase> => {
 
 // ==================== MEDIA ASSET FUNCTIONS ====================
 
-export const saveAsset = async (file: File | Blob, type: ElementType, name: string): Promise<MediaAsset> => {
+const commit = (tx: IDBTransaction): Promise<void> => new Promise((resolve, reject) => {
+  tx.oncomplete = () => resolve();
+  tx.onabort = () => reject(tx.error ?? new Error('Storage transaction aborted'));
+});
+
+export const saveAssets = async (files: (Pick<MediaAsset, 'blob' | 'type' | 'name'> & { id?: string })[]): Promise<MediaAsset[]> => {
+  if (!files.length) return [];
   const db = await initDB();
-  const id = Math.random().toString(36).substr(2, 9);
-  const asset: MediaAsset = {
-    id,
-    name,
-    type,
-    blob: file,
-    createdAt: Date.now()
-  };
-
-  return new Promise((resolve, reject) => {
-    try {
-      const tx = db.transaction(MEDIA_STORE, 'readwrite');
-      const store = tx.objectStore(MEDIA_STORE);
-      const request = store.add(asset);
-
-      request.onsuccess = () => resolve(asset);
-      request.onerror = (e) => {
-        if (request.error?.name === 'QuotaExceededError') {
-          alert('Storage limit reached! Please delete some assets or free up space on your device.');
-        }
-        reject(request.error);
-      };
-    } catch (e: any) {
-      if (e.name === 'QuotaExceededError') {
-        alert('Storage limit reached! Please delete some assets or free up space on your device.');
-      }
-      reject(e);
-    }
-  });
+  const assets = files.map(file => ({ ...file, id: file.id ?? crypto.randomUUID(), createdAt: Date.now() }));
+  const tx = db.transaction(MEDIA_STORE, 'readwrite');
+  const done = commit(tx);
+  const store = tx.objectStore(MEDIA_STORE);
+  assets.forEach(asset => store.add(asset));
+  await done;
+  return assets;
 };
+
+export const saveAsset = async (blob: Blob, type: ElementType, name: string): Promise<MediaAsset> =>
+  (await saveAssets([{ blob, type, name }]))[0];
 
 export const getAssets = async (): Promise<MediaAsset[]> => {
   const db = await initDB();
@@ -112,62 +99,62 @@ export const getAssetById = async (id: string): Promise<MediaAsset | undefined> 
 
 export const deleteAsset = async (id: string): Promise<void> => {
   const db = await initDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(MEDIA_STORE, 'readwrite');
-    const store = tx.objectStore(MEDIA_STORE);
-    const request = store.delete(id);
-
-    request.onsuccess = () => resolve();
-    request.onerror = () => reject(request.error);
-  });
-};
-
-// ==================== PROJECT STATE FUNCTIONS ====================
-
-export const saveProjectState = async (elements: EditorElement[], tracks: Track[]): Promise<void> => {
-  const db = await initDB();
-
-  // Remove blob URLs from elements (they don't persist)
-  const elementsToSave = elements.map(el => {
-    if (el.props.src?.startsWith('blob:')) {
-      const { src, ...restProps } = el.props;
-      return { ...el, props: restProps };
-    }
-    return el;
-  });
-
-  const projectData: ProjectData = {
-    id: 'current',
-    elements: elementsToSave,
-    tracks,
-    updatedAt: Date.now()
+  const tx = db.transaction([MEDIA_STORE, PROJECT_STORE], 'readwrite');
+  const done = commit(tx);
+  const project = tx.objectStore(PROJECT_STORE).get('current');
+  let inUse = false;
+  project.onsuccess = () => {
+    inUse = !!(project.result as ProjectSnapshot | undefined)?.elements.some(clip => clip.assetId === id);
+    if (!inUse) tx.objectStore(MEDIA_STORE).delete(id);
   };
-
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(PROJECT_STORE, 'readwrite');
-    const store = tx.objectStore(PROJECT_STORE);
-    const request = store.put(projectData); // Use put to upsert
-
-    request.onsuccess = () => resolve();
-    request.onerror = () => reject(request.error);
-  });
+  await done;
+  if (inUse) throw new Error('This media is used on the saved timeline. Remove its clips before deleting it.');
 };
 
-export const loadProjectState = async (): Promise<{ elements: EditorElement[], tracks: Track[] } | null> => {
+export const withoutBlobUrls = (elements: EditorElement[]) => elements.map(element => {
+  if (!element.props.src?.startsWith('blob:')) return element;
+  const { src, ...props } = element.props;
+  return { ...element, props };
+});
+
+export const saveProjectState = async (project: ProjectSnapshot, expectedRevision: string | null): Promise<string> => {
+  const db = await initDB();
+  const tx = db.transaction([PROJECT_STORE, MEDIA_STORE], 'readwrite');
+  const done = commit(tx);
+  const store = tx.objectStore(PROJECT_STORE);
+  const current = store.get('current');
+  const revision = crypto.randomUUID();
+  let conflict = false;
+  let missingMedia = false;
+  current.onsuccess = () => {
+    conflict = (current.result?.revision ?? null) !== expectedRevision;
+    if (conflict) return;
+    const ids = [...new Set(project.elements.flatMap(clip => clip.assetId ? [clip.assetId] : []))];
+    let remaining = ids.length;
+    const write = () => store.put({
+      ...project, id: 'current', revision, elements: withoutBlobUrls(project.elements), updatedAt: Date.now()
+    });
+    if (!remaining) write();
+    for (const id of ids) {
+      const exists = tx.objectStore(MEDIA_STORE).getKey(id);
+      exists.onsuccess = () => {
+        if (exists.result === undefined) missingMedia = true;
+        if (--remaining === 0 && !missingMedia) write();
+      };
+    }
+  };
+  await done;
+  if (conflict) throw new Error('This project was changed in another tab. Save a backup of your edits, then reload to see the saved project.');
+  if (missingMedia) throw new Error('A source file is missing from browser storage.');
+  return revision;
+};
+
+export const loadProjectState = async (): Promise<(ProjectSnapshot & { revision?: string }) | null> => {
   const db = await initDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(PROJECT_STORE, 'readonly');
-    const store = tx.objectStore(PROJECT_STORE);
-    const request = store.get('current');
-
-    request.onsuccess = () => {
-      const data = request.result as ProjectData | undefined;
-      if (data) {
-        resolve({ elements: data.elements, tracks: data.tracks });
-      } else {
-        resolve(null);
-      }
-    };
+    const request = tx.objectStore(PROJECT_STORE).get('current');
+    request.onsuccess = () => resolve(request.result ?? null);
     request.onerror = () => reject(request.error);
   });
 };

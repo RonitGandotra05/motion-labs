@@ -50,8 +50,9 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose }) => {
         </div>
 
         <div className="space-y-2">
-          <label className="text-xs text-gray-500 uppercase font-bold">Gemini API Key</label>
+          <label htmlFor="gemini-api-key" className="text-xs text-gray-500 uppercase font-bold">Gemini API Key</label>
           <input
+            id="gemini-api-key"
             type="password"
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}

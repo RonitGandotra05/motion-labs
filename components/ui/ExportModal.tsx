@@ -204,9 +204,10 @@ const ExportModal: React.FC<ExportModalProps> = ({
                 <fieldset disabled={isExporting} className="space-y-4">
                     {/* Filename Input */}
                     <div className="space-y-1">
-                        <label className="text-xs font-semibold text-gray-500 uppercase">Filename</label>
+                        <label htmlFor="export-filename" className="text-xs font-semibold text-gray-500 uppercase">Filename</label>
                         <div className="flex items-center">
                             <input
+                                id="export-filename"
                                 type="text"
                                 value={filename}
                                 onChange={(e) => setFilename(e.target.value)}

@@ -113,12 +113,12 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
                     </div>
 
                     <div className="mt-6 flex justify-end space-x-3">
-                        <button
+                        {cancelText && <button
                             onClick={onClose}
                             className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 rounded-lg transition-colors"
                         >
                             {cancelText}
-                        </button>
+                        </button>}
                         <button
                             onClick={() => { onConfirm(); onClose(); }}
                             className={`px-4 py-2 text-sm font-medium text-white rounded-lg transition-colors ${variantStyles[variant]}`}

@@ -100,7 +100,7 @@ try {
   });
   const exportFile = async (filename, kind, options, modifications = {}) => {
     // Register before rendering: download events occur after the render promise resolves.
-    const downloadPromise = page.waitForEvent('download', { timeout: 30000 });
+    const downloadPromise = page.waitForEvent('download', { timeout: process.env.TEST_LONG_EXPORT ? 240000 : 30000 });
     await page.evaluate(async ({ filename, kind, options, modifications }) => {
       const { exportProjectVideo, exportProjectAudio } = await import('/utils/exportVideo.ts');
       const request = { ...window.__edit, ...modifications, options: { filename, ...options } };
@@ -172,8 +172,33 @@ try {
     return false;
   });
   assert.equal(canceled,true);
+  let longExport;
+  if (process.env.TEST_LONG_EXPORT) {
+    await page.evaluate(() => {
+      const source = window.__edit.elements.map(clip => ({ ...clip, startTime: 0, mediaOffset: 0, duration: 780 }));
+      window.__edit = { ...window.__edit, elements: source, duration: 780 };
+      window.__heapPeak = 0;
+      window.__heapSampler = setInterval(() => {
+        window.__heapPeak = Math.max(window.__heapPeak, performance.memory?.usedJSHeapSize ?? 0);
+      }, 100);
+    });
+    const start = Date.now();
+    const file = await exportFile('full-length', 'video', { mimeType: 'video/mp4', presetId: 'hd', fps: 24, bitrateMbps: 2 });
+    const metadata = probe(file);
+    assert.ok(Math.abs(Number(metadata.format.duration) - 780) < 0.12);
+    assert.equal(metadata.streams.find(stream => stream.codec_type === 'video').width, 1280);
+    assert.ok(metadata.streams.some(stream => stream.codec_type === 'audio'));
+    longExport = {
+      duration: Number(metadata.format.duration),
+      wallSeconds: Math.round((Date.now() - start) / 1000),
+      estimatedPeakJsHeapMiB: await page.evaluate(() => {
+        clearInterval(window.__heapSampler);
+        return Math.round(window.__heapPeak / 1024 ** 2);
+      })
+    };
+  }
   assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({ passed:true, fixtureDuration:780, cpuThrottle:4, maxUiHeartbeatMs:Math.round(heartbeat), waveformBounds, formats:['MP4/H.264+AAC','WebM/VP9+Opus','WAV','M4A','WebM audio'], checked:['trim offsets','audio silence and sound','duration','2x audio speed','muted tracks','44.1kHz mono/Blob fallback','4K','cancellation','bounded waveform/ruler','blank-bin import','zoom'], artifacts:directory },null,2));
+  console.log(JSON.stringify({ passed:true, fixtureDuration:780, cpuThrottle:4, longExport, maxUiHeartbeatMs:Math.round(heartbeat), waveformBounds, formats:['MP4/H.264+AAC','WebM/VP9+Opus','WAV','M4A','WebM audio'], checked:['trim offsets','audio silence and sound','duration','2x audio speed','muted tracks','44.1kHz mono/Blob fallback','4K','cancellation','bounded waveform/ruler','blank-bin import','zoom'], artifacts:directory },null,2));
 } finally {
   await context.close(); await browser.close(); await server.close();
   if (!process.env.KEEP_MEDIA_TEST_ARTIFACTS) await rm(directory,{recursive:true,force:true});

@@ -87,7 +87,7 @@ export const generateComponentConfig = async (prompt: string): Promise<Generated
   }
 };
 
-// Image Generation using Gemini 2.5 Flash Image
+// Image Generation using Gemini 3.1 Flash Image
 export const generateImage = async (prompt: string): Promise<string | null> => {
   const apiKey = getStoredApiKey();
   if (!apiKey) return null;
@@ -95,7 +95,7 @@ export const generateImage = async (prompt: string): Promise<string | null> => {
     const { GoogleGenAI } = await import("@google/genai");
     const ai = new GoogleGenAI({ apiKey });
     const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash-preview-04-17',
+      model: 'gemini-3.1-flash-image',
       contents: prompt,
       config: {
         responseModalities: ['TEXT', 'IMAGE'],
@@ -104,8 +104,8 @@ export const generateImage = async (prompt: string): Promise<string | null> => {
 
     // Check for inline image data in the response
     for (const part of response.candidates?.[0]?.content?.parts || []) {
-      if (part.inlineData) {
-        return `data:image/png;base64,${part.inlineData.data}`;
+      if (!part.thought && part.inlineData?.data && part.inlineData.mimeType?.startsWith('image/')) {
+        return `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`;
       }
     }
     return null;

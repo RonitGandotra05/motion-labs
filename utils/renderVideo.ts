@@ -1,3 +1,5 @@
+import { visualFilter } from './visualFilters';
+import { renderOrder } from './mediaTiming';
 import { ALL_FORMATS, AudioBufferSource, CanvasSink, CanvasSource, Input, Mp4OutputFormat, Output, UrlSource, WebMOutputFormat, canEncodeAudio, canEncodeVideo, type WrappedCanvas } from 'mediabunny';
 import { ElementType, type EditorElement } from '../types';
 import { getExportDimensions, type ExportRenderRequest } from './exportVideo';
@@ -136,20 +138,6 @@ const wrapText = (ctx: CanvasRenderingContext2D, text: string, maxWidth: number)
   return lines;
 };
 
-const getMediaSourceRect = (el: EditorElement, resource: VisualResource) => {
-  const sourceWidth = 'naturalWidth' in resource ? resource.naturalWidth : resource.width;
-  const sourceHeight = 'naturalHeight' in resource ? resource.naturalHeight : resource.height;
-  const cropLeft = (el.props.cropLeft ?? 0) / 100;
-  const cropRight = (el.props.cropRight ?? 0) / 100;
-  const cropTop = (el.props.cropTop ?? 0) / 100;
-  const cropBottom = (el.props.cropBottom ?? 0) / 100;
-  const sx = sourceWidth * cropLeft;
-  const sy = sourceHeight * cropTop;
-  const sw = Math.max(1, sourceWidth * (1 - cropLeft - cropRight));
-  const sh = Math.max(1, sourceHeight * (1 - cropTop - cropBottom));
-  return { sx, sy, sw, sh, sourceWidth, sourceHeight };
-};
-
 const drawMediaElement = (
   ctx: CanvasRenderingContext2D,
   el: EditorElement,
@@ -162,14 +150,23 @@ const drawMediaElement = (
   const x = (el.x / 100) * canvasWidth;
   const y = (el.y / 100) * canvasHeight;
   const fitMode = getMediaObjectFit(el.props.mediaFitMode);
-  const { sx, sy, sw, sh } = getMediaSourceRect(el, resource);
+  const sourceWidth = 'naturalWidth' in resource ? resource.naturalWidth : resource.width;
+  const sourceHeight = 'naturalHeight' in resource ? resource.naturalHeight : resource.height;
+  const left = (el.props.cropLeft ?? 0) / 100;
+  const right = (el.props.cropRight ?? 0) / 100;
+  const top = (el.props.cropTop ?? 0) / 100;
+  const bottom = (el.props.cropBottom ?? 0) / 100;
+  if (left + right >= 1 || top + bottom >= 1) return;
+  ctx.beginPath();
+  ctx.rect(x + left * width, y + top * height, (1 - left - right) * width, (1 - top - bottom) * height);
+  ctx.clip();
   const zoom = el.props.mediaZoom ?? 1;
 
   let drawWidth = width;
   let drawHeight = height;
 
   if (fitMode !== 'fill') {
-    const sourceAspectRatio = sw / sh;
+    const sourceAspectRatio = sourceWidth / sourceHeight;
     const frameAspectRatio = width / height;
 
     if (fitMode === 'contain') {
@@ -190,29 +187,13 @@ const drawMediaElement = (
   drawWidth *= zoom;
   drawHeight *= zoom;
 
-  const filters = [
-    el.props.blur ? `blur(${el.props.blur}px)` : '',
-    el.props.brightness !== undefined && el.props.brightness !== 1 ? `brightness(${el.props.brightness})` : '',
-    el.props.contrast !== undefined && el.props.contrast !== 1 ? `contrast(${el.props.contrast})` : '',
-    el.props.saturation !== undefined && el.props.saturation !== 1 ? `saturate(${el.props.saturation})` : '',
-    el.props.grayscale ? `grayscale(${el.props.grayscale})` : '',
-    el.props.sepia ? `sepia(${el.props.sepia})` : '',
-    el.props.hueRotate ? `hue-rotate(${el.props.hueRotate}deg)` : ''
-  ].filter(Boolean).join(' ');
-
-  if (filters) ctx.filter = filters;
   ctx.drawImage(
     resource,
-    sx,
-    sy,
-    sw,
-    sh,
     x + ((width - drawWidth) / 2),
     y + ((height - drawHeight) / 2),
     drawWidth,
     drawHeight
   );
-  ctx.filter = 'none';
 };
 
 const drawTextElement = (
@@ -309,9 +290,20 @@ const renderFrame = (
 
   const activeElements = [...elements]
     .filter((el) => el.type !== ElementType.AUDIO && currentTime >= el.startTime && currentTime < el.startTime + el.duration)
-    .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
+    ;
 
   for (const el of activeElements) {
+    if (el.type === ElementType.ADJUSTMENT) {
+      const filter = visualFilter(el.props);
+      if (filter) {
+        ctx.save();
+        ctx.filter = filter;
+        ctx.globalAlpha = el.props.opacity ?? 1;
+        ctx.drawImage(ctx.canvas, 0, 0);
+        ctx.restore();
+      }
+      continue;
+    }
     const transition = getTransitionState(el, currentTime);
     const width = (el.width / 100) * canvasWidth;
     const height = (el.height / 100) * canvasHeight;
@@ -320,6 +312,14 @@ const renderFrame = (
 
     ctx.save();
     ctx.globalAlpha = transition.opacity * (el.props.opacity ?? 1);
+    ctx.filter = visualFilter(el.props) || 'none';
+    ctx.globalCompositeOperation = !el.props.blendMode || el.props.blendMode === 'normal' ? 'source-over' : el.props.blendMode;
+    if (el.props.shadowColor) {
+      ctx.shadowColor = el.props.shadowColor;
+      ctx.shadowBlur = el.props.shadowBlur ?? 10;
+      ctx.shadowOffsetX = el.props.shadowX ?? 4;
+      ctx.shadowOffsetY = el.props.shadowY ?? 4;
+    }
     ctx.translate(x + (width / 2), y + (height / 2));
     ctx.translate((transition.translateX / 100) * width, (transition.translateY / 100) * height);
     ctx.rotate((el.rotation * Math.PI) / 180);
@@ -351,7 +351,7 @@ export const exportProjectVideo = async ({ elements, tracks = [], duration, aspe
   const { width, height } = getExportDimensions(aspectRatio, options.presetId || 'full-hd');
   const bitrate = (options.bitrateMbps || 14) * 1_000_000;
   if (!await canEncodeVideo(codec, { width, height, bitrate })) throw new Error('This browser cannot encode the selected video quality. Try a lower resolution or WebM.');
-  const hasAudio = elements.some(el => (el.type === ElementType.AUDIO || el.type === ElementType.VIDEO) && el.props.src && !el.props.isMuted && !tracks.find(track => track.id === el.trackId)?.isMuted);
+  const hasAudio = elements.some(el => (el.type === ElementType.AUDIO || el.type === ElementType.VIDEO && el.props.hasSourceAudio !== false) && el.props.src && !el.props.isMuted && !tracks.find(track => track.id === el.trackId)?.isMuted);
   if (hasAudio && !await canEncodeAudio(audioCodec, { sampleRate: 48000, numberOfChannels: 2 })) {
     throw new Error('This browser cannot encode audio in this format. Choose WebM or use a browser with AAC support for MP4.');
   }
@@ -367,7 +367,7 @@ export const exportProjectVideo = async ({ elements, tracks = [], duration, aspe
   const resources = new Map<string, VisualResource>();
   const decoders = new Map<string, { input: Input; iterator: AsyncGenerator<WrappedCanvas | null> }>();
   const audioIterator = audio ? renderTimelineAudio(elements, tracks, duration) : null;
-  const visuals = elements.filter(el => el.type !== ElementType.AUDIO && tracks.find(track => track.id === el.trackId)?.isVisible !== false);
+  const visuals = elements.filter(el => el.type !== ElementType.AUDIO && tracks.find(track => track.id === el.trackId)?.isVisible !== false).sort(renderOrder);
   let audioEnd = 0;
   let lastProgress = 0;
   try {

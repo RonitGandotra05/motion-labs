@@ -5,6 +5,7 @@ export interface HistoryState {
     elements: EditorElement[];
     tracks: Track[];
     markers: Marker[];
+    aspectRatio?: string;
 }
 
 const MAX_HISTORY_SIZE = 50;
@@ -12,18 +13,19 @@ const MAX_HISTORY_SIZE = 50;
 class HistoryManager {
     private undoStack: HistoryState[] = [];
     private redoStack: HistoryState[] = [];
-    private lastSavedState: string = '';
+    private lastSavedState: HistoryState | undefined;
 
     // Save current state to history (call before making changes)
     push(state: HistoryState): void {
-        const stateStr = JSON.stringify(state);
+        const last = this.lastSavedState;
+        if (last?.elements === state.elements && last.tracks === state.tracks &&
+            last.markers === state.markers && last.aspectRatio === state.aspectRatio) return;
 
-        // Don't save if state hasn't changed
-        if (stateStr === this.lastSavedState) return;
-
-        this.undoStack.push(JSON.parse(stateStr));
+        // Editor state is immutable. Sharing unchanged clips and tracks keeps
+        // undo memory proportional to the number of edits.
+        this.undoStack.push(state);
         this.redoStack = []; // Clear redo stack on new action
-        this.lastSavedState = stateStr;
+        this.lastSavedState = state;
 
         // Limit stack size
         if (this.undoStack.length > MAX_HISTORY_SIZE) {
@@ -36,8 +38,8 @@ class HistoryManager {
         if (this.undoStack.length === 0) return null;
 
         const previousState = this.undoStack.pop()!;
-        this.redoStack.push(JSON.parse(JSON.stringify(currentState)));
-        this.lastSavedState = ''; // The next edit must save this restored state and clear the redo branch.
+        this.redoStack.push(currentState);
+        this.lastSavedState = undefined; // The next edit must save this restored state and clear the redo branch.
 
         return previousState;
     }
@@ -47,8 +49,8 @@ class HistoryManager {
         if (this.redoStack.length === 0) return null;
 
         const nextState = this.redoStack.pop()!;
-        this.undoStack.push(JSON.parse(JSON.stringify(currentState)));
-        this.lastSavedState = '';
+        this.undoStack.push(currentState);
+        this.lastSavedState = undefined;
 
         return nextState;
     }
@@ -61,10 +63,17 @@ class HistoryManager {
         return this.redoStack.length > 0;
     }
 
+    forgetAsset(id: string): void {
+        const usesAsset = (state: HistoryState) => state.elements.some(clip => clip.assetId === id);
+        this.undoStack = this.undoStack.filter(state => !usesAsset(state));
+        this.redoStack = this.redoStack.filter(state => !usesAsset(state));
+        this.lastSavedState = undefined;
+    }
+
     clear(): void {
         this.undoStack = [];
         this.redoStack = [];
-        this.lastSavedState = '';
+        this.lastSavedState = undefined;
     }
 }
 

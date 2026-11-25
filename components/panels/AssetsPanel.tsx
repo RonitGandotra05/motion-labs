@@ -3,12 +3,16 @@ import { TypeIcon, SquareIcon, UploadIcon, SparklesIcon, VideoIcon, MusicIcon, I
 import { ElementType } from '../../types';
 import { generateComponentConfig, generateImage, getStoredApiKey } from '../../services/geminiService';
 import { saveAsset, getAssets, deleteAsset, MediaAsset } from '../../utils/db';
+import { probeMedia } from '../../utils/probeMedia';
 import { ConfirmDialog, InputDialog } from '../ui/Modal';
 
 interface AssetsPanelProps {
   onAddElement: (type: ElementType, props?: any) => void;
-  onUploadMedia: (file: File, type: ElementType) => void;
-  onPreviewClip?: (clip: { name: string; type: ElementType; src: string; assetId?: string }) => void;
+  onAddAsset: (id: string) => void;
+  onPreviewAsset: (asset: MediaAsset) => void;
+  onRemoveAsset: (id: string) => void;
+  isAssetInUse: (id: string) => boolean;
+  mediaVersion: number;
   panelWidth?: number;
   onOpenSettings?: () => void;
 }
@@ -17,7 +21,7 @@ const VIDEO_EXTENSIONS = ['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v', 'mpeg', 'mp
 const AUDIO_EXTENSIONS = ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'oga', 'flac', 'aiff', 'aif', 'weba', 'wma', 'alac', 'amr', 'opus', 'mid', 'midi', 'mp2', 'ac3'];
 const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'avif', 'heic', 'heif', 'tif', 'tiff', 'ico', 'raw', 'dng'];
 
-const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, panelWidth, onOpenSettings }) => {
+const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onPreviewAsset, onRemoveAsset, isAssetInUse, mediaVersion, panelWidth, onOpenSettings }) => {
   const [activeTab, setActiveTab] = useState<'library' | 'image'>('library');
   const [searchQuery, setSearchQuery] = useState('');
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -33,7 +37,9 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
   const [isCapturingPhoto, setIsCapturingPhoto] = useState(false);
   const [recordingType, setRecordingType] = useState<ElementType.VIDEO | ElementType.AUDIO | null>(null);
   const [recordingMode, setRecordingMode] = useState<'camera' | 'screen' | null>(null);
-  const [showRecordingOptions, setShowRecordingOptions] = useState(false);
+  const captureBusy = useRef(false);
+  const captureGeneration = useRef(0);
+  const recordingCleanup = useRef<(() => void) | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const photoStreamRef = useRef<MediaStream | null>(null);
   const videoPreviewRef = useRef<HTMLVideoElement>(null);
@@ -50,39 +56,28 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
   const [errorModal, setErrorModal] = useState<{ isOpen: boolean; title: string; message: string }>({ isOpen: false, title: '', message: '' });
 
   useEffect(() => {
-    refreshLibrary();
-  }, []);
+    void refreshLibrary().catch(() => showError('Project media', 'The browser could not read the local media library.'));
+  }, [mediaVersion]);
 
   useEffect(() => {
-    setAssetPreviewUrls(prev => {
-      const next = { ...prev };
-      const activeIds = new Set(libraryAssets.map(asset => asset.id));
-
-      libraryAssets.forEach(asset => {
-        if (!next[asset.id]) {
-          next[asset.id] = URL.createObjectURL(asset.blob);
-        }
-      });
-
-      Object.entries(next).forEach(([assetId, url]) => {
-        if (!activeIds.has(assetId)) {
-          URL.revokeObjectURL(url);
-          delete next[assetId];
-        }
-      });
-
-      return next;
-    });
+    const urls = assetPreviewUrlsRef.current;
+    const activeIds = new Set(libraryAssets.map(asset => asset.id));
+    for (const asset of libraryAssets) {
+      urls[asset.id] ??= URL.createObjectURL(asset.blob);
+    }
+    for (const [id, url] of Object.entries(urls)) {
+      if (!activeIds.has(id)) {
+        URL.revokeObjectURL(url);
+        delete urls[id];
+      }
+    }
+    setAssetPreviewUrls({ ...urls });
   }, [libraryAssets]);
 
-  useEffect(() => {
-    assetPreviewUrlsRef.current = assetPreviewUrls;
-  }, [assetPreviewUrls]);
-
-  useEffect(() => {
-    return () => {
-      Object.values(assetPreviewUrlsRef.current).forEach(url => URL.revokeObjectURL(url));
-    };
+  useEffect(() => () => {
+    const urls = assetPreviewUrlsRef.current;
+    Object.values(urls).forEach(url => URL.revokeObjectURL(url));
+    assetPreviewUrlsRef.current = {};
   }, []);
 
   const clearRecordingPreview = () => {
@@ -260,41 +255,52 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
   const stopPhotoCapture = () => {
     photoStreamRef.current?.getTracks().forEach(track => track.stop());
     photoStreamRef.current = null;
+    captureBusy.current = false;
     clearRecordingPreview();
     setIsCapturingPhoto(false);
   };
 
-  // -- Library & Upload Logic --
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!e.target.files?.length) return;
+  const showError = (title: string, message: string) => setErrorModal({ isOpen: true, title, message });
+  const importing = useRef(false);
 
-    const fileList = Array.from(e.target.files) as File[];
-    setImportProgress({ current: 0, total: fileList.length });
-
-    for (let i = 0; i < fileList.length; i++) {
-      const file = fileList[i];
-      setImportProgress({ current: i + 1, total: fileList.length });
-      const assetType = getAssetTypeForFile(file);
-      if (!assetType) continue;
-      await saveAsset(file, assetType, file.name);
+  const importFiles = async (files: File[]) => {
+    if (!files.length || importing.current) return;
+    importing.current = true;
+    const failures: string[] = [];
+    try {
+      for (const [index, file] of files.entries()) {
+        setImportProgress({ current: index + 1, total: files.length });
+        const type = getAssetTypeForFile(file);
+        if (!type) {
+          failures.push(`${file.name} — choose a video, audio, or image file.`);
+          continue;
+        }
+        const url = URL.createObjectURL(file);
+        try {
+          await probeMedia(url, type, file);
+          await saveAsset(file, type, file.name);
+        } catch (error) {
+          const reason = error instanceof DOMException && error.name === 'QuotaExceededError'
+            ? 'Browser storage is full.' : error instanceof Error ? error.message : 'Import failed.';
+          failures.push(`${file.name} — ${reason}`);
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }
+      await refreshLibrary();
+    } catch {
+      failures.push('The browser could not refresh the project library.');
+    } finally {
+      setImportProgress(null);
+      importing.current = false;
     }
-
-    setImportProgress(null);
-    await refreshLibrary();
-    e.target.value = '';
+    if (failures.length) showError('Could not import media', failures.join(' '));
   };
 
-  const handleAddToTimeline = (asset: MediaAsset) => {
-    // Timeline media outlives this panel and its revocable thumbnail URLs.
-    const url = URL.createObjectURL(asset.blob);
-    onAddElement(asset.type, { src: url, name: asset.name, assetId: asset.id });
-  };
-
-  const handlePreviewClip = (asset: MediaAsset) => {
-    if (onPreviewClip) {
-      const url = assetPreviewUrls[asset.id] || URL.createObjectURL(asset.blob);
-      onPreviewClip({ name: asset.name, type: asset.type, src: url, assetId: asset.id });
-    }
+  const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = '';
+    void importFiles(files);
   };
 
   const renderAssetPreview = (asset: MediaAsset) => {
@@ -336,20 +342,10 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
     e.dataTransfer.dropEffect = 'copy';
   };
 
-  const handleDrop = async (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      const files = Array.from(e.dataTransfer.files) as File[];
-
-      for (const file of files) {
-        const assetType = getAssetTypeForFile(file);
-        if (!assetType) continue;
-        await saveAsset(file, assetType, file.name);
-      }
-      await refreshLibrary();
-    }
+  const handleDrop = (event: React.DragEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    void importFiles(Array.from(event.dataTransfer.files));
   };
 
   const handleDragStart = (e: React.DragEvent, asset: MediaAsset) => {
@@ -363,177 +359,143 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
   };
 
   const confirmDeleteAsset = async () => {
-    if (deleteConfirm.assetId) {
-      await deleteAsset(deleteConfirm.assetId);
-      refreshLibrary();
+    const id = deleteConfirm.assetId;
+    if (!id) return;
+    if (isAssetInUse(id)) {
+      showError('Media is in use', 'Remove this media’s clips from the timeline before deleting it.');
+      return;
+    }
+    try {
+      await deleteAsset(id);
+      onRemoveAsset(id);
+      await refreshLibrary();
+    } catch (error) {
+      showError('Could not delete media', error instanceof Error ? error.message : 'Local storage could not remove this file.');
     }
   };
 
+  useEffect(() => () => {
+    captureGeneration.current++;
+    recordingCleanup.current?.();
+    photoStreamRef.current?.getTracks().forEach(track => track.stop());
+  }, []);
+
   // -- Recorder Logic --
   const startRecording = async (type: ElementType.VIDEO | ElementType.AUDIO, mode: 'camera' | 'screen' = 'camera') => {
-    try {
-      if (!navigator.mediaDevices) {
-        throw new Error('MediaDevicesUnavailable');
+    if (captureBusy.current) return;
+    captureBusy.current = true;
+    const generation = ++captureGeneration.current;
+    const tracks = new Set<MediaStreamTrack>();
+    let audioContext: AudioContext | undefined;
+    let interval: number | undefined;
+    let recorder: MediaRecorder | undefined;
+    const keep = (stream: MediaStream) => {
+      stream.getTracks().forEach(track => tracks.add(track));
+      if (generation !== captureGeneration.current) {
+        stopCapture();
+        throw new DOMException('Capture closed', 'AbortError');
       }
-
-      if (typeof MediaRecorder === 'undefined') {
-        throw new Error('MediaRecorderUnavailable');
+      return stream;
+    };
+    const stopCapture = () => {
+      window.clearInterval(interval);
+      if (recorder) {
+        recorder.onstop = recorder.ondataavailable = recorder.onerror = null;
+        if (recorder.state !== 'inactive') recorder.stop();
       }
-
-      const permissionsReady = await ensurePermissionsReady(type, mode);
-      if (!permissionsReady) {
-        return;
-      }
-
-      setRecordingType(type);
-      setRecordingMode(mode);
-
-      let stream: MediaStream;
-      let previewStream: MediaStream; // Separate stream for preview
-
-      if (type === ElementType.AUDIO) {
-        // Audio only recording
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-        previewStream = stream;
-      } else if (mode === 'screen') {
-        // Screen share recording with optional audio
-        const displayStream = await navigator.mediaDevices.getDisplayMedia({
-          video: {
-            cursor: 'always',
-            displaySurface: 'monitor'
-          } as any,
-          audio: true // Request system audio (user can choose to share)
-        });
-
-        // Use display stream for preview
-        previewStream = displayStream;
-
-        // Try to get microphone audio as well for narration
-        try {
-          const micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-          const audioContext = new AudioContext();
-          const destination = audioContext.createMediaStreamDestination();
-
-          // Mix both audio streams
-          const displayAudio = displayStream.getAudioTracks();
-          const micAudio = micStream.getAudioTracks();
-
-          if (displayAudio.length > 0) {
-            const displaySource = audioContext.createMediaStreamSource(new MediaStream(displayAudio));
-            displaySource.connect(destination);
-          }
-          if (micAudio.length > 0) {
-            const micSource = audioContext.createMediaStreamSource(new MediaStream(micAudio));
-            micSource.connect(destination);
-          }
-
-          // Create combined stream for recording
-          stream = new MediaStream([
-            ...displayStream.getVideoTracks(),
-            ...destination.stream.getAudioTracks()
-          ]);
-
-          // Store cleanup for mic stream
-          displayStream.getVideoTracks()[0].onended = () => {
-            micStream.getTracks().forEach(t => t.stop());
-          };
-        } catch (micErr) {
-          // Mic not available, use display stream only
-          stream = displayStream;
-        }
-      } else {
-        // Camera recording
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: true,
-          audio: true
-        });
-        previewStream = stream;
-      }
-
-      // Set up video preview
-      if (type === ElementType.VIDEO) {
-        activePreviewStreamRef.current = previewStream;
-        await attachPreviewStream();
-      }
-
-      const mimeType = getRecorderMimeType(type);
-      const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
-      const chunks: BlobPart[] = [];
-
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunks.push(e.data);
-      };
-
-      recorder.onstop = async () => {
-        const blobType = recorder.mimeType || mimeType || (type === ElementType.VIDEO ? 'video/webm' : 'audio/webm');
-        const blob = new Blob(chunks, { type: blobType });
-        // Stop stream tracks
-        stream.getTracks().forEach(track => track.stop());
-        previewStream.getTracks().forEach(track => {
-          if (!stream.getTracks().includes(track)) {
-            track.stop();
-          }
-        });
-        clearRecordingPreview();
-
-        // Save to DB
-        const modeLabel = mode === 'screen' ? 'Screen' : 'Camera';
-        const name = `${modeLabel} Recording ${new Date().toLocaleTimeString()}`;
-        await saveAsset(blob, type, name);
-        await refreshLibrary();
-        setIsRecording(false);
-        setRecordingType(null);
-        setRecordingMode(null);
-        setRecordingTime(0);
-      };
-
-      // Handle when user stops screen share from browser UI
-      if (mode === 'screen') {
-        stream.getVideoTracks()[0].onended = () => {
-          if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-            mediaRecorderRef.current.stop();
-          }
-        };
-      }
-
-      recorder.start();
-      mediaRecorderRef.current = recorder;
-      setIsRecording(true);
-
-      // Timer
-      const interval = setInterval(() => {
-        setRecordingTime(t => t + 1);
-      }, 1000);
-
-      // Cleanup timer on stop
-      const originalStop = recorder.stop;
-      recorder.stop = () => {
-        clearInterval(interval);
-        MediaRecorder.prototype.stop.call(recorder);
-      };
-
-    } catch (err) {
-      console.error("Error accessing media devices:", err);
+      tracks.forEach(track => track.stop());
+      if (audioContext && audioContext.state !== 'closed') void audioContext.close().catch(() => {});
+      mediaRecorderRef.current = null;
+      recordingCleanup.current = null;
       clearRecordingPreview();
-      const errorMessage =
-        err instanceof Error && err.message === 'MediaDevicesUnavailable'
-          ? 'Camera or microphone access is not available right now.'
-          : err instanceof Error && err.message === 'MediaRecorderUnavailable'
-            ? 'Recording is not supported in this browser.'
-            : getRecordingErrorMessage(err, mode, type);
-      setErrorModal({ isOpen: true, title: 'Recording Error', message: errorMessage });
+      captureBusy.current = false;
+    };
+    const reset = () => {
       setIsRecording(false);
       setRecordingType(null);
       setRecordingMode(null);
+      setRecordingTime(0);
+    };
+    recordingCleanup.current = stopCapture;
+
+    try {
+      if (!navigator.mediaDevices) throw new Error('MediaDevicesUnavailable');
+      if (typeof MediaRecorder === 'undefined') throw new Error('MediaRecorderUnavailable');
+      if (!await ensurePermissionsReady(type, mode)) {
+        stopCapture();
+        return;
+      }
+      let stream: MediaStream;
+      if (mode === 'screen') {
+        // Call the picker before another await consumes transient user activation.
+        stream = keep(await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }));
+        activePreviewStreamRef.current = stream;
+        try {
+          const microphone = keep(await navigator.mediaDevices.getUserMedia({ audio: true }));
+          audioContext = new AudioContext();
+          const destination = audioContext.createMediaStreamDestination();
+          for (const input of [stream, microphone]) {
+            if (input.getAudioTracks().length) audioContext.createMediaStreamSource(input).connect(destination);
+          }
+          stream = keep(new MediaStream([...stream.getVideoTracks(), ...destination.stream.getAudioTracks()]));
+          void audioContext.resume().catch(() => {});
+        } catch (error) {
+          if (generation !== captureGeneration.current) throw error;
+          // Screen recording can continue with the captured screen audio alone.
+        }
+      } else {
+        stream = keep(await navigator.mediaDevices.getUserMedia({ audio: true, video: type === ElementType.VIDEO }));
+        if (type === ElementType.VIDEO) activePreviewStreamRef.current = stream;
+      }
+
+      const mimeType = getRecorderMimeType(type);
+      const activeRecorder = recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      const chunks: BlobPart[] = [];
+      activeRecorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+      activeRecorder.onerror = () => {
+        stopCapture();
+        reset();
+        showError('Recording failed', 'The browser could not finish recording.');
+      };
+      activeRecorder.onstop = async () => {
+        const blob = new Blob(chunks, { type: activeRecorder.mimeType || mimeType });
+        stopCapture();
+        reset();
+        if (generation !== captureGeneration.current) return;
+        const label = mode === 'screen' ? 'Screen' : type === ElementType.AUDIO ? 'Microphone' : 'Camera';
+        try {
+          if (!blob.size) throw new Error('The recording contains no media.');
+          await saveAsset(blob, type, `${label} recording ${new Date().toLocaleTimeString()}`);
+          await refreshLibrary();
+        } catch (error) {
+          showError('Could not save recording', error instanceof Error ? error.message : 'Local storage is unavailable.');
+        }
+      };
+      for (const track of stream.getVideoTracks()) track.addEventListener('ended', () => {
+        if (activeRecorder.state !== 'inactive') activeRecorder.stop();
+      }, { once: true });
+
+      activeRecorder.start(1000);
+      mediaRecorderRef.current = activeRecorder;
+      setRecordingType(type);
+      setRecordingMode(mode);
+      setIsRecording(true);
+      interval = window.setInterval(() => setRecordingTime(time => time + 1), 1000);
+    } catch (error) {
+      stopCapture();
+      if (generation !== captureGeneration.current) return;
+      reset();
+      const message = error instanceof Error && error.message === 'MediaDevicesUnavailable'
+        ? 'Camera or microphone access is unavailable.'
+        : error instanceof Error && error.message === 'MediaRecorderUnavailable'
+          ? 'Recording is unsupported in this browser.'
+          : getRecordingErrorMessage(error, mode, type);
+      showError('Recording error', message);
     }
   };
 
   const stopRecording = () => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      mediaRecorderRef.current.stop();
-    }
+    if (mediaRecorderRef.current?.state === 'recording') mediaRecorderRef.current.stop();
   };
 
   const startPhotoCapture = async () => {
@@ -542,6 +504,9 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
         throw new Error('MediaDevicesUnavailable');
       }
 
+      if (captureBusy.current) return;
+      captureBusy.current = true;
+      const generation = ++captureGeneration.current;
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: 'user'
@@ -549,6 +514,10 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
         audio: false
       });
 
+      if (generation !== captureGeneration.current) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
       photoStreamRef.current = stream;
       setIsCapturingPhoto(true);
       activePreviewStreamRef.current = stream;
@@ -566,10 +535,13 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
 
   const capturePhoto = async () => {
     const video = videoPreviewRef.current;
-    if (!video) return;
+    if (!video?.videoWidth || !video.videoHeight) {
+      showError('Camera is starting', 'Wait for the camera preview before taking a photo.');
+      return;
+    }
 
-    const width = video.videoWidth || 1280;
-    const height = video.videoHeight || 720;
+    const width = video.videoWidth;
+    const height = video.videoHeight;
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
@@ -592,9 +564,14 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
     }
 
     const name = `Photo ${new Date().toLocaleTimeString()}.png`;
-    await saveAsset(blob, ElementType.IMAGE, name);
-    await refreshLibrary();
-    stopPhotoCapture();
+    try {
+      await saveAsset(blob, ElementType.IMAGE, name);
+      await refreshLibrary();
+    } catch (error) {
+      showError('Could not save photo', error instanceof Error ? error.message : 'Local storage is unavailable.');
+    } finally {
+      stopPhotoCapture();
+    }
   };
 
   // -- Generators --
@@ -609,6 +586,9 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
     const config = await generateComponentConfig(prompt);
     if (config) {
       onAddElement(ElementType.AI_GENERATED, { ...config.props, name: config.name || 'AI Component' });
+      setPrompt('');
+    } else {
+      showError('Generation failed', 'Gemini did not return a component. Check your API key and quota, then try again.');
     }
     setIsGenerating(false);
   };
@@ -634,16 +614,18 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
         const imageName = `AI_${shortPrompt}_${timestamp}`;
 
         // Save to library
-        await saveAsset(blob, ElementType.IMAGE, imageName);
+        const asset = await saveAsset(blob, ElementType.IMAGE, imageName);
 
         // Refresh library to show new asset
         await refreshLibrary();
 
         // Also add to canvas
-        onAddElement(ElementType.IMAGE, { src: base64, name: imageName });
+        onAddAsset(asset.id);
 
         // Clear prompt after success
         setImgPrompt('');
+      } else {
+        showError('Generation failed', 'Gemini did not return an image. Try a different prompt.');
       }
     } catch (error: any) {
       console.error('Image generation error:', error);
@@ -708,6 +690,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
               </button>
               <button
                 onClick={capturePhoto}
+                aria-label="Take photo"
                 className="bg-emerald-500 hover:bg-emerald-400 text-white rounded-full w-16 h-16 flex items-center justify-center shadow-lg transition-transform hover:scale-105"
               >
                 <ImageIcon className="w-6 h-6" />
@@ -717,6 +700,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
             <>
               <button
                 onClick={stopRecording}
+                aria-label="Stop recording"
                 className="bg-red-600 hover:bg-red-700 text-white rounded-full w-16 h-16 flex items-center justify-center shadow-lg transition-transform hover:scale-105"
               >
                 <SquareIcon className="w-6 h-6 fill-current" />
@@ -762,7 +746,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
                       type="button"
                       className={`px-2 py-0.5 text-[10px] ${assetViewMode === 'sequence' ? 'bg-[var(--pp-bg-light)] text-white' : 'text-gray-500 hover:text-white'}`}
                       onClick={() => setAssetViewMode('sequence')}
-                      data-tip="Sequence view"
+                      aria-pressed={assetViewMode === 'sequence'} data-tip="List view"
                     >
                       List
                     </button>
@@ -770,7 +754,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
                       type="button"
                       className={`px-2 py-0.5 text-[10px] ${assetViewMode === 'grid' ? 'bg-[var(--pp-bg-light)] text-white' : 'text-gray-500 hover:text-white'}`}
                       onClick={() => setAssetViewMode('grid')}
-                      data-tip="Grid view"
+                      aria-pressed={assetViewMode === 'grid'} data-tip="Grid view"
                     >
                       Grid
                     </button>
@@ -780,7 +764,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
                       type="button"
                       className="pp-icon-btn h-5 w-5"
                       onClick={() => setAssetPreviewSize(size => Math.max(44, size - 12))}
-                      data-tip="Smaller thumbnails"
+                      aria-label="Smaller thumbnails" disabled={assetPreviewSize <= 44} data-tip="Smaller thumbnails"
                     >
                       -
                     </button>
@@ -788,7 +772,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
                       type="button"
                       className="pp-icon-btn h-5 w-5"
                       onClick={() => setAssetPreviewSize(size => Math.min(120, size + 12))}
-                      data-tip="Larger thumbnails"
+                      aria-label="Larger thumbnails" disabled={assetPreviewSize >= 120} data-tip="Larger thumbnails"
                     >
                       +
                     </button>
@@ -843,8 +827,8 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
                           ? `group relative overflow-hidden rounded border border-white/10 bg-[var(--pp-bg-darkest)] cursor-grab active:cursor-grabbing hover:border-[#5b9bd5]/70 hover:bg-[#252d38] transition`
                           : `group flex items-center gap-3 px-3 py-2 ${index % 2 === 0 ? 'bg-[var(--pp-bg-dark)]' : 'bg-[var(--pp-bg-darkest)]'} hover:bg-[#2a3a4a] transition-colors cursor-grab active:cursor-grabbing border-l-[3px] ${asset.type === ElementType.VIDEO ? 'border-[#6b8aad]' : asset.type === ElementType.AUDIO ? 'border-[#4e9a4e]' : 'border-[#ad7b6b]'}`
                       }
-                      onClick={() => handlePreviewClip(asset)}
-                      onDoubleClick={() => handleAddToTimeline(asset)}
+                      onClick={() => onPreviewAsset(asset)}
+                      onDoubleClick={() => onAddAsset(asset.id)}
                       data-tip={`Click to preview "${asset.name}" • Double-click to add to timeline`}
                     >
                       <div
@@ -863,11 +847,11 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
                       <div className={assetViewMode === 'grid' ? 'p-2' : 'flex-1 min-w-0 self-stretch py-1'}>
                         <p className="text-[11px] text-gray-200 truncate">{asset.name}</p>
                         <p className="mt-1 text-[9px] uppercase tracking-wide text-gray-500">
-                          {asset.type === ElementType.VIDEO ? 'Video + linked audio' : asset.type}
+                          {asset.type === ElementType.VIDEO ? 'Video' : asset.type}
                         </p>
                       </div>
                       <div className={`asset-actions ${assetViewMode === 'grid' ? 'asset-grid-actions' : ''}`}>
-                        <button className="asset-add" aria-label={`Add ${asset.name} to timeline`} data-tip="Add to timeline" onClick={event => { event.stopPropagation(); handleAddToTimeline(asset); }}><PlusIcon className="w-3.5 h-3.5" /></button>
+                        <button className="asset-add" aria-label={`Add ${asset.name} to timeline`} data-tip="Add to timeline" onClick={event => { event.stopPropagation(); onAddAsset(asset.id); }}><PlusIcon className="w-3.5 h-3.5" /></button>
                         <button onClick={(e) => handleDeleteAsset(asset.id, e)} className="p-1 hover:text-red-400 rounded text-pp-text-dim" aria-label={`Delete ${asset.name} from project`} data-tip="Delete from project"><TrashIcon className="w-3 h-3" /></button>
                       </div>
                     </div>
@@ -1025,7 +1009,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onPreviewClip, 
         onClose={() => setDeleteConfirm({ isOpen: false, assetId: null })}
         onConfirm={confirmDeleteAsset}
         title="Delete asset"
-        message="Are you sure you want to remove this asset from your library? This action cannot be undone."
+        message="Delete this source file from the library and remove any undo history that uses it?"
         confirmText="Delete"
         cancelText="Cancel"
         variant="danger"

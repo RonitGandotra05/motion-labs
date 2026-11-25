@@ -34,6 +34,8 @@ export interface ElementProps {
   borderRadius?: number;
   opacity?: number; // 0-1, default 1
   src?: string; // For images/videos/audio
+  hasSourceAudio?: boolean;
+  sourceDuration?: number;
   sourceWidth?: number;
   sourceHeight?: number;
   sourceAspectRatio?: number;

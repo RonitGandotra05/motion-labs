@@ -22,13 +22,13 @@ Motion Labs brings a familiar multi-track editing workflow to a quieter, more fo
 
 ## Your first edit
 
-1. **Bring in your media.** Choose **Add media** in the preview, or **Import** in the media library. On desktop, you can also drop files into the library. Search by filename and switch between list and grid views.
-2. **Build your sequence.** Use the **+** beside an asset to add it to the timeline. Desktop users can also drag media onto a track or double-click an asset. Video imports create linked video and audio clips.
+1. **Bring in your media.** Choose **Import** in the media library. On compact screens, **Add media** opens the library. On desktop, you can also drop files into the library. Search by filename and switch between list and grid views.
+2. **Build your sequence.** Use the **+** beside an asset to add it to the timeline. Desktop users can also drag media onto a track or double-click an asset. Adding a video with audio creates linked video and audio clips. Use **Mark in** and **Mark out** in the Source Monitor to add only the part you need.
 3. **Make it yours.** Select a clip, open **Properties**, and adjust its position, size, styling, sound, or transitions. Use **Color** for grading. Set a landscape, portrait, or square aspect ratio beside the preview timecode.
 4. **Find your rhythm.** Move and trim clips, split at the playhead, snap to nearby edges, and add markers. On smaller screens, **Add text**, **Split**, and **Delete** sit directly below the preview; scroll the action row if needed.
-5. **Save or share.** **Save** downloads a portable `.motionlabs` project with its media. **Open** restores it. **Export** opens video/audio settings with the formats your browser supports.
+5. **Save or share.** **Save** downloads a portable `.motionlabs` project with its media. **Open** restores it, including markers and sequence framing. **Export** opens video/audio settings with the formats your browser supports.
 
-> Your media library and editing state are also stored locally in IndexedDB. Download a project file when you want a backup or want to move your work to another device.
+> Your media library and editing state are stored locally in IndexedDB. **File → New project** starts a fresh timeline using the same media library. Download a project file to back up or move your work.
 
 ## Editing commands
 
@@ -39,7 +39,7 @@ The desktop menu bar exposes **File, Edit, Clip, Sequence, Markers, Graphics, Vi
 - **Sequence and Markers:** add video/audio tracks, delete a selected clip’s track, toggle snapping, close gaps, add markers, navigate between them, or clear markers.
 - **Graphics, View, and Window:** add text/shapes/adjustment layers, fit the sequence in the timeline, open panels, and reset the workspace. Source, Effects, and Audio Mixer can also open in a dialog on compact screens.
 
-Existing **S** split and export shortcuts remain available. **C** selects the click-to-cut razor; **Ctrl/⌘+K** splits at the playhead. **M** adds a marker, **Shift+M** goes to the next, and **Alt+Shift+M** goes to the previous. Menu actions and keyboard shortcuts use the same editing handlers.
+**S** toggles snapping. **C** selects the click-to-cut razor; **Ctrl/⌘+K** splits at the playhead. **M** adds a marker, **Shift+M** goes to the next, and **Alt+Shift+M** goes to the previous. Menu actions and keyboard shortcuts use the same editing handlers.
 
 These are Premiere-style workflows implemented in this browser editor; they do not provide complete Premiere Pro feature parity.
 
@@ -75,9 +75,13 @@ Open the local URL printed by Vite (port `3000` by default).
 ```bash
 npm test            # Editing and undo regression checks (Node 22.6+)
 npm run typecheck   # Check TypeScript
+npm run test:editor # Chromium editor and project recovery checks
+npm run test:media  # Chromium import, export, and long-source checks
 npm run build       # Create the production app in dist/
 npm run preview     # Preview the production build
 ```
+
+The two Chromium suites require FFmpeg and FFprobe on PATH and a Chromium installed by Playwright. Set `TEST_LONG_EXPORT=1` for a full 13-minute 720p encode.
 
 Styles are compiled locally with Tailwind and PostCSS, so the editor does not depend on a runtime styling CDN. The AI SDK loads when a generation tool is used.
 

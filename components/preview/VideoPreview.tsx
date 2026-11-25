@@ -1,11 +1,12 @@
-import React, { useRef, useEffect, useState, useImperativeHandle, forwardRef } from 'react';
+import React, { useRef, useEffect, useState } from 'react';
+import { visualFilter } from '../../utils/visualFilters';
+import { renderOrder } from '../../utils/mediaTiming';
 import { EditorElement, ElementType, Track } from '../../types';
 import { audioGainAt, sourceTimeAt } from '../../utils/mediaTiming';
 import MonitorTransport from '../ui/MonitorTransport';
 
 interface VideoPreviewProps {
   tracks?: Track[];
-  onAddMedia?: () => void;
   currentTime: number;
   isPlaying: boolean;
   elements: EditorElement[];
@@ -18,16 +19,12 @@ interface VideoPreviewProps {
   onAspectRatioChange: (ratio: string) => void;
   onResetSelectedMediaToFrame: (ratio?: string) => void;
   duration: number;
-  onDurationChange?: (duration: number) => void;
+  onAudioLevels: (levels: [number, number]) => void;
 }
 
-export interface VideoPreviewHandle {
-  captureStream: (fps: number) => MediaStream;
-}
-
-const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
-  currentTime,
+const VideoPreview = ({
   tracks = [],
+  currentTime,
   isPlaying,
   elements,
   selectedElementId,
@@ -39,8 +36,8 @@ const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
   onAspectRatioChange,
   onResetSelectedMediaToFrame,
   duration,
-  onAddMedia
-}, ref) => {
+  onAudioLevels,
+}: VideoPreviewProps) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
@@ -111,29 +108,31 @@ const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
 
   // Audio Context Ref
   const audioContextRef = useRef<AudioContext | null>(null);
+  const masterRef = useRef<{ mix: GainNode; channels: AnalyserNode[] } | null>(null);
   const audioCleanupRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const audioSourcesRef = useRef<WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>>(new WeakMap());
-  const audioNodesRef = useRef<Map<string, { hp: BiquadFilterNode; lp: BiquadFilterNode; gain: GainNode }>>(new Map());
-
-  useImperativeHandle(ref, () => ({
-    captureStream: (fps: number) => {
-      if (containerRef.current) {
-        const videoEl = document.querySelector('video') as HTMLVideoElement;
-        if (videoEl && (videoEl as any).captureStream) {
-          return (videoEl as any).captureStream(fps);
-        }
-      }
-      throw new Error("Export unavailable in this environment");
-    }
-  }));
+  const audioNodesRef = useRef<Map<string, { hp: BiquadFilterNode; lp: BiquadFilterNode; gain: GainNode; pan: StereoPannerNode; source: MediaElementAudioSourceNode }>>(new Map());
 
   // -- Audio / Video Sync & Effects Logic --
   useEffect(() => {
-    // Initialize Audio Context on user interaction (or first run if allowed)
-    if (!audioContextRef.current) {
+    if (isPlaying && !audioContextRef.current) {
       const AudioContextClass = (window.AudioContext || (window as any).webkitAudioContext);
       if (AudioContextClass) {
-        audioContextRef.current = new AudioContextClass();
+        const context: AudioContext = new AudioContextClass();
+        audioContextRef.current = context;
+        const mix = context.createGain();
+        mix.channelCount = 2;
+        mix.channelCountMode = 'explicit';
+        const splitter = context.createChannelSplitter(2);
+        mix.connect(context.destination);
+        mix.connect(splitter);
+        const channels = [0, 1].map(index => {
+          const analyser = context.createAnalyser();
+          analyser.fftSize = 512;
+          splitter.connect(analyser, index);
+          return analyser;
+        });
+        masterRef.current = { mix, channels };
       }
     }
 
@@ -147,7 +146,7 @@ const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
     const mediaElements = containerRef.current?.querySelectorAll('video, audio') || [];
     const activeIds = new Set(Array.from(mediaElements).map(el => (el as HTMLMediaElement).dataset.elementId));
     for (const [id, nodes] of audioNodesRef.current) {
-      if (!activeIds.has(id)) { nodes.hp.disconnect(); nodes.lp.disconnect(); nodes.gain.disconnect(); audioNodesRef.current.delete(id); }
+      if (!activeIds.has(id)) { nodes.hp.disconnect(); nodes.lp.disconnect(); nodes.gain.disconnect(); nodes.pan.disconnect(); nodes.source.disconnect(); audioNodesRef.current.delete(id); }
     }
     mediaElements.forEach((el: any) => {
       const id = el.dataset.elementId;
@@ -157,14 +156,13 @@ const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
         // Time Sync
         if (currentTime >= element.startTime && currentTime <= element.startTime + element.duration) {
           const targetTime = sourceTimeAt(element, currentTime);
-          if (Math.abs(el.currentTime - targetTime) > 0.3) {
+          const nativePlayback = isPlaying && !element.props.isReversed && !element.props.isFreezeFrame;
+          if (Math.abs(el.currentTime - targetTime) > (nativePlayback && !el.paused ? 0.2 : 0.005)) {
             el.currentTime = targetTime;
           }
-          if (isPlaying && !element.props.isReversed && !element.props.isFreezeFrame && el.paused) {
-            el.play().catch(() => { });
-          } else if (!isPlaying && !el.paused) {
-            el.pause();
-          }
+          el.preservesPitch = false;
+          if (nativePlayback && el.paused) el.play().catch(() => {});
+          else if (!nativePlayback && !el.paused) el.pause();
 
           el.muted = element.props.isMuted ?? false;
           // Muted video lanes do not need a duplicate audio processing graph.
@@ -191,9 +189,11 @@ const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
                 source.connect(hp);
                 hp.connect(lp);
                 lp.connect(gain);
-                gain.connect(ctx.destination);
+                const pan = ctx.createStereoPanner();
+                gain.connect(pan);
+                pan.connect(masterRef.current?.mix ?? ctx.destination);
 
-                audioNodesRef.current.set(id!, { hp, lp, gain });
+                audioNodesRef.current.set(id!, { hp, lp, gain, pan, source });
               } catch (err) {
                 console.warn("Could not create media source for EQ:", err);
               }
@@ -212,6 +212,7 @@ const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
               const effectiveVolume = audioGainAt(element, elements, tracks, currentTime);
               el.muted = false;
               nodes.gain.gain.value = effectiveVolume;
+              nodes.pan.pan.value = tracks.find(track => track.id === element.trackId)?.pan ?? 0;
             }
           } else if (!ctx) {
             // Fallback if Web Audio not supported (Basic Volume/Mute)
@@ -231,6 +232,23 @@ const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
 
 
   useEffect(() => {
+    if (!isPlaying || !masterRef.current) {
+      onAudioLevels([0, 0]);
+      return;
+    }
+    const channels = masterRef.current.channels;
+    const samples = new Float32Array(channels[0].fftSize);
+    const peak = (analyser: AnalyserNode) => {
+      analyser.getFloatTimeDomainData(samples);
+      let max = 0;
+      for (const sample of samples) max = Math.max(max, Math.abs(sample));
+      return max;
+    };
+    const timer = window.setInterval(() => onAudioLevels([peak(channels[0]), peak(channels[1])]), 100);
+    return () => window.clearInterval(timer);
+  }, [isPlaying, onAudioLevels]);
+
+  useEffect(() => {
     // React StrictMode replays effects on the same media nodes. Defer disposal so
     // replay can keep their one-per-element Web Audio sources alive.
     if (audioCleanupRef.current) clearTimeout(audioCleanupRef.current);
@@ -238,6 +256,7 @@ const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
       audioCleanupRef.current = setTimeout(() => {
         audioContextRef.current?.close().catch(() => {});
         audioContextRef.current = null;
+        masterRef.current = null;
         audioNodesRef.current.clear();
       }, 0);
     };
@@ -247,6 +266,7 @@ const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
     e.stopPropagation();
     // Do not prevent default unconditionally, otherwise inputs might fail, but okay for canvas drag
     onSelectElement(element.id);
+    if (tracks.find(track => track.id === element.trackId)?.isLocked) return;
     setIsDragging(true);
 
     const clientX = 'touches' in e ? e.touches[0].clientX : (e as React.MouseEvent).clientX;
@@ -441,8 +461,10 @@ const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
   }, [isDragging, isResizing, selectedElementId, dragOffset, startMousePos, initialElementState]);
 
 
+  const orderedElements = React.useMemo(() => [...elements].sort(renderOrder), [elements]);
+
   const renderVisualElement = (el: EditorElement) => {
-    if (currentTime < el.startTime || currentTime > el.startTime + el.duration) return null;
+    if (currentTime < el.startTime || currentTime > el.startTime + el.duration || (currentTime === el.startTime + el.duration && currentTime !== duration)) return null;
     if (el.type === ElementType.AUDIO || tracks.find(track => track.id === el.trackId)?.isVisible === false) return null;
 
     const isSelected = selectedElementId === el.id;
@@ -566,7 +588,7 @@ const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
         el.flipY ? 'scaleY(-1)' : ''
       ].filter(Boolean).join(' '),
       cursor: isSelected ? 'move' : 'default',
-      zIndex: 10 + (el.zIndex ?? 0),
+      zIndex: el.trackId,
       border: isSelected ? '2px solid #3b82f6' : 'none',
       display: 'flex',
       alignItems: 'center',
@@ -603,17 +625,7 @@ const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
       // Drop shadow (box-shadow)
       boxShadow: el.props.shadowColor ?
         `${el.props.shadowX ?? 4}px ${el.props.shadowY ?? 4}px ${el.props.shadowBlur ?? 10}px ${el.props.shadowColor}` : undefined,
-      // DaVinci-style CSS Filters + Text Animation Blur
-      filter: [
-        (el.type === ElementType.VIDEO || el.type === ElementType.IMAGE) && el.props.blur ? `blur(${el.props.blur}px)` : '',
-        textAnimBlur > 0 ? `blur(${textAnimBlur}px)` : '',
-        (el.type === ElementType.VIDEO || el.type === ElementType.IMAGE) && el.props.brightness !== undefined && el.props.brightness !== 1 ? `brightness(${el.props.brightness})` : '',
-        (el.type === ElementType.VIDEO || el.type === ElementType.IMAGE) && el.props.contrast !== undefined && el.props.contrast !== 1 ? `contrast(${el.props.contrast})` : '',
-        (el.type === ElementType.VIDEO || el.type === ElementType.IMAGE) && el.props.saturation !== undefined && el.props.saturation !== 1 ? `saturate(${el.props.saturation})` : '',
-        (el.type === ElementType.VIDEO || el.type === ElementType.IMAGE) && el.props.grayscale ? `grayscale(${el.props.grayscale})` : '',
-        (el.type === ElementType.VIDEO || el.type === ElementType.IMAGE) && el.props.sepia ? `sepia(${el.props.sepia})` : '',
-        (el.type === ElementType.VIDEO || el.type === ElementType.IMAGE) && el.props.hueRotate ? `hue-rotate(${el.props.hueRotate}deg)` : '',
-      ].filter(Boolean).join(' ') || undefined,
+      filter: [textAnimBlur > 0 ? `blur(${textAnimBlur}px)` : '', visualFilter(el.props)].filter(Boolean).join(' ') || undefined,
       // Blend Mode
       mixBlendMode: el.props.blendMode as React.CSSProperties['mixBlendMode'] || undefined,
     };
@@ -638,15 +650,10 @@ const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
       pointerEvents: 'none'
     };
 
-    // AI Generated Custom HTML
-    // We scope CSS by replacing .root with a unique ID class
-    const scopedCss = el.type === ElementType.AI_GENERATED && el.props.customCss
-      ? el.props.customCss.replace(/\.root/g, `.gen-${el.id}`)
-      : '';
-
+    const isLocked = tracks.find(track => track.id === el.trackId)?.isLocked;
     // Render Resize Handles
     const renderHandles = () => {
-      if (!isSelected) return null;
+      if (!isSelected || isLocked) return null;
       const hStyle = "absolute w-3 h-3 bg-white border border-blue-500 rounded-full z-20 pointer-events-auto hover:bg-blue-100 hover:scale-125 transition-transform";
       return (
         <>
@@ -700,17 +707,12 @@ const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
           </div>
         )}
 
-        {/* Custom AI Component Rendering */}
+        {el.type === ElementType.ADJUSTMENT && (
+          <div className="absolute inset-0" style={{ backdropFilter: visualFilter(el.props), opacity: el.props.opacity ?? 1 }} />
+        )}
         {el.type === ElementType.AI_GENERATED && (
-          <div className={`w-full h-full gen-${el.id} relative pointer-events-none`}>
-            {scopedCss && <style>{scopedCss}</style>}
-            {/* Dangerously Set HTML - in production would need sanitization */}
-            {el.props.html ? (
-              <div className="w-full h-full" dangerouslySetInnerHTML={{ __html: el.props.html }} />
-            ) : (
-              <div style={contentStyle} className="p-2 text-center text-xs">AI Generating...</div>
-            )}
-          </div>
+          <iframe title={el.name} sandbox="" className="h-full w-full border-0 pointer-events-none"
+            srcDoc={`<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"><style>html,body,.root{margin:0;height:100%}${el.props.customCss ?? ''}</style><div class="root">${el.props.html ?? ''}</div>`} />
         )}
 
         {renderHandles()}
@@ -781,12 +783,13 @@ const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
         >
           {renderMonitorGuides()}
 
-          {elements.filter(e => e.type === ElementType.AUDIO && e.props.src).map(el => (
+          {elements.filter(e => e.type === ElementType.AUDIO && e.props.src &&
+            currentTime >= e.startTime - 0.5 && currentTime < e.startTime + e.duration).map(el => (
             <audio key={el.id} data-element-id={el.id} src={el.props.src} preload="metadata" />
           ))}
 
           {/* Sort by zIndex for proper layering */}
-          {[...elements].sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0)).map(renderVisualElement)}
+          {orderedElements.map(renderVisualElement)}
         </div>
       </div>
 
@@ -796,6 +799,7 @@ const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
         isPlaying={isPlaying}
         onSeek={onTimeUpdate}
         onTogglePlay={togglePlay}
+        disabled={duration <= 0}
         leftControls={(
           <>
             <select
@@ -818,7 +822,6 @@ const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
             >
               <option value="fit" className="bg-pp-menu-bg">Fit</option>
               <option value="50" className="bg-pp-menu-bg">50%</option>
-              <option value="100" className="bg-pp-menu-bg">100%</option>
               <option value="200" className="bg-pp-menu-bg">200%</option>
             </select>
           </>
@@ -858,6 +861,6 @@ const VideoPreview = forwardRef<VideoPreviewHandle, VideoPreviewProps>(({
       />
     </div>
   );
-});
+};
 
 export default VideoPreview;

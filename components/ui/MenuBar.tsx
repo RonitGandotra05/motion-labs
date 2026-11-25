@@ -12,6 +12,7 @@ export type EditorMenus = Record<string, EditorCommand[]>;
 
 interface MenuBarProps {
     commandMenus: EditorMenus;
+    onNew: () => void;
     onSave: () => void;
     onLoad: () => void;
     onExport: () => void;
@@ -27,7 +28,7 @@ interface MenuBarProps {
 }
 
 const MenuBar: React.FC<MenuBarProps> = ({
-    onSave, onLoad, onExport, onExportAudio, onShowShortcuts, onUndo, onRedo,
+    onNew, onSave, onLoad, onExport, onExportAudio, onShowShortcuts, onUndo, onRedo,
     onOpenSettings, onToggleTheme, isDarkMode, activeWorkspace, onWorkspaceChange, commandMenus
 }) => {
     const [activeMenu, setActiveMenu] = useState<string | null>(null);
@@ -58,6 +59,7 @@ const MenuBar: React.FC<MenuBarProps> = ({
     }, []);
     const menus: EditorMenus = {
         File: [
+            { label: 'New project', action: onNew },
             { label: 'Open project', action: onLoad },
             { label: 'Save project', action: onSave },
             { label: 'Export video', action: onExport },
@@ -88,7 +90,7 @@ const MenuBar: React.FC<MenuBarProps> = ({
                 <div className="editor-dropdown" id={`menu-${name}`} aria-label={`${name === 'More' && menuInMore ? activeMenu : name} actions`}>
                     {name === 'More' && activeMenu !== 'More' && <button role="menuitem" onClick={() => setActiveMenu('More')}>← All commands</button>}
                     {menus[name === 'More' && menuInMore ? activeMenu! : name].map(item => (
-                        <button key={item.label} role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={item.checked} disabled={item.disabled}
+                        <button key={item.label} role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-label={item.label} aria-checked={item.checked} disabled={item.disabled}
                             onClick={() => { setActiveMenu(null); item.action(); }}><span>{item.checked ? '✓ ' : ''}{item.label}</span>{item.shortcut && <small>{item.shortcut}</small>}</button>
                     ))}
                 </div>

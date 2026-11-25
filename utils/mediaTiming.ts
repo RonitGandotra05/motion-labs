@@ -3,6 +3,9 @@ import type { EditorElement, Track } from '../types';
 export const timelineEnd = (elements: EditorElement[]) =>
   elements.reduce((end, clip) => Math.max(end, clip.startTime + clip.duration), 0);
 
+export const renderOrder = (a: EditorElement, b: EditorElement) =>
+  a.trackId - b.trackId || (a.zIndex ?? 0) - (b.zIndex ?? 0);
+
 export const sourceTimeAt = (clip: EditorElement, time: number) => {
   const rate = clip.props.playbackRate ?? 1;
   const elapsed = Math.max(0, Math.min(clip.duration, time - clip.startTime));
