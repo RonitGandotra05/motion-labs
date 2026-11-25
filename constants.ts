@@ -5,6 +5,8 @@ export const HEADER_HEIGHT = 48;
 export const LEFT_PANEL_WIDTH = 320;
 export const RIGHT_PANEL_WIDTH = 300;
 export const TIMELINE_TRACK_HEADER_WIDTH = 184;
+export const ASSET_DRAG_ID = 'application/react-frame-asset-id';
+export const ASSET_DRAG_TYPE_PREFIX = 'application/x-motionlabs-asset-';
 
 export const DEFAULT_TRACKS: Track[] = [
   { id: 0, name: 'Layer 1', isVisible: true, isLocked: false, type: 'video' },

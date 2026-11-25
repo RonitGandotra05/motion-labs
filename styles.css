@@ -319,6 +319,8 @@ html:not(.dark) .preview-stage > .preview-empty strong { color: var(--pp-text-br
 .timeline-display-tools button[aria-pressed="true"] { background: var(--pp-bg-light); }
 
 .source-monitor, .assets-panel { container-type: inline-size; }
+.source-preview { min-height: 76px; padding: 8px; }
+.source-monitor[data-asset-over="true"] .source-preview { box-shadow: inset 0 0 0 2px var(--pp-accent); }
 @container (max-width: 310px) { .monitor-duration { display: none; } }
 @container (max-width: 280px) {
   .asset-toolbar > span { display: none; }
@@ -416,7 +418,7 @@ html:not(.dark) .preview-stage > .preview-empty strong { color: var(--pp-text-br
 .tools-panel button.active { color: var(--pp-on-accent); background: var(--pp-accent); }
 .tool-divider { width: 1px; height: 16px; margin: 0 3px; background: var(--pp-border); flex: 0 0 auto; }
 .workspace-divider { z-index: 5; position: relative; touch-action: none; outline-offset: -1px; }
-.workspace-divider::after { position: absolute; content: ""; background: transparent; border-radius: 2px; pointer-events: none; }
+.workspace-divider::after { position: absolute; content: ""; background: var(--pp-border-light); border-radius: 2px; pointer-events: none; }
 .workspace-divider:hover::after, .workspace-divider:active::after, .workspace-divider:focus-visible::after { background: var(--pp-accent); }
 .workspace-divider--vertical { grid-row: 1; width: 8px; cursor: col-resize; }
 .workspace-divider--vertical::after { inset: 30% 3px; }
@@ -433,7 +435,7 @@ html:not(.dark) .preview-stage > .preview-empty strong { color: var(--pp-text-br
 }
 
 
-.source-placement { border-top: 1px solid var(--pp-border); background: var(--pp-bg-medium); padding: 6px 10px; }
+.source-placement { flex-shrink: 0; border-top: 1px solid var(--pp-border); background: var(--pp-bg-medium); padding: 6px 10px; }
 .source-targets, .source-edit-actions { display: flex; gap: 6px; }
 .source-targets { margin-bottom: 6px; }
 .source-target { flex: 1; display: grid; gap: 3px; min-width: 0; font-size: 10px; color: var(--pp-text-dim); }
@@ -462,6 +464,7 @@ html:not(.dark) .preview-stage > .preview-empty strong { color: var(--pp-text-br
 
 
 .waveform-scale { height: 22px; max-width: 85px; padding: 0 3px; font-size: 10px; }
+[data-asset-drop="true"] .timeline-track-lane { box-shadow: inset 0 0 0 1px var(--pp-accent); }
 @media (max-width: 420px) {
   .timeline-heading .gap-action { display: none; }
   .waveform-scale { max-width: 66px; font-size: 9px; }

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { TypeIcon, SquareIcon, UploadIcon, VideoIcon, MusicIcon, ImageIcon, PlusIcon, PlayIcon, LayersIcon, TrashIcon, MonitorIcon, CameraIcon } from '../ui/Icons';
 import { ElementType } from '../../types';
+import { ASSET_DRAG_ID, ASSET_DRAG_TYPE_PREFIX } from '../../constants';
 import { saveAsset, getAssets, deleteAsset, MediaAsset } from '../../utils/db';
 import { prepareMediaImport } from '../../utils/importMedia';
 import { ConfirmDialog } from '../ui/Modal';
@@ -305,19 +306,22 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
 
   // OS File Drag & Drop
   const handleDragOver = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = 'copy';
   };
 
   const handleDrop = (event: React.DragEvent) => {
+    if (!event.dataTransfer.files.length) return;
     event.preventDefault();
     event.stopPropagation();
     void importFiles(Array.from(event.dataTransfer.files));
   };
 
   const handleDragStart = (e: React.DragEvent, asset: MediaAsset) => {
-    e.dataTransfer.setData('application/react-frame-asset-id', asset.id);
+    e.dataTransfer.setData(ASSET_DRAG_ID, asset.id);
+    e.dataTransfer.setData(ASSET_DRAG_TYPE_PREFIX + asset.type.toLowerCase(), '');
     e.dataTransfer.effectAllowed = 'copy';
   };
 
@@ -673,6 +677,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
               if (!(event.target as HTMLElement).closest('[data-media-asset], button, input, label')) importInputRef.current?.click();
             }}
             aria-label="Project media; click empty space to import files"
+            onDragEnter={handleDragOver}
             onDragOver={handleDragOver}
             onDrop={handleDrop}
           >

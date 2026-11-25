@@ -90,6 +90,12 @@ try {
   const inspector = page.getByRole('region', { name: 'Clip inspector', exact: true });
   const editTimeline = page.getByRole('region', { name: 'Timeline', exact: true });
   for (const panel of [sourceDock, programDock, inspector, editTimeline]) assert.ok(await panel.isVisible());
+  assert.ok(await programDock.getByText('No clips in the sequence').isVisible());
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const audioLane = page.locator('[data-track-id]', { has: button('Lock A1') });
+  assert.ok(await audioLane.evaluate(row =>
+    row.getBoundingClientRect().bottom <= row.closest('.custom-scrollbar').getBoundingClientRect().bottom));
+  await page.setViewportSize({ width: 1440, height: 1000 });
   const toolbar = page.getByRole('group', { name: 'Timeline tools' });
   assert.equal(await toolbar.getByRole('button').count(), 11);
   assert.ok(await toolbar.evaluate(element => element.scrollWidth <= element.clientWidth));
@@ -128,8 +134,23 @@ try {
   assert.equal(await page.locator('[data-media-asset]').count(), 1);
   await page.getByRole('textbox', { name: 'Search media' }).clear();
 
-  await page.getByText('clip.mp4', { exact: true }).click();
+  const media = name => page.locator('[data-media-asset]', { has: page.getByText(name, { exact: true }) });
+  const firstVideoLane = page.locator('[data-track-id]', { has: button('Lock V1') }).locator('.timeline-track-lane');
+  await media('silent.mp4').dragTo(audioLane.locator('.timeline-track-lane'), { targetPosition: { x: 70, y: 20 } });
+  await button('Lock V1').click();
+  await media('silent.mp4').dragTo(firstVideoLane, { targetPosition: { x: 70, y: 20 } });
+  await button('Lock V1').click();
+  assert.equal((await saved()).elements.length, 0);
+  await media('silent.mp4').dragTo(firstVideoLane, { targetPosition: { x: 70, y: 20 } });
+  await clips.first().waitFor();
+  assert.equal((await saved()).elements[0].name, 'silent.mp4');
+  await menu('Edit', 'Undo');
+  await media('clip.mp4').dragTo(sourceDock);
   await sourceMonitor.locator('video').waitFor();
+  const timelineDivider = page.getByRole('separator', { name: 'Resize timeline' });
+  await timelineDivider.press('End');
+  assert.ok(await sourceMonitor.locator('video').evaluate(video => video.clientHeight >= 50));
+  await menu('Window', 'Reset workspace');
   await sourceMonitor.getByLabel('Source zoom').selectOption('200');
   assert.equal(await sourceMonitor.locator('video').evaluate(el => el.style.transform), 'scale(2)');
   await button('Play', sourceMonitor).click();

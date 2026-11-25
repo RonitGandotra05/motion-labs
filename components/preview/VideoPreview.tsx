@@ -699,6 +699,14 @@ const VideoPreview = ({
         ref={stageRef}
         className="preview-stage relative flex flex-1 w-full items-center justify-center overflow-hidden p-4 min-h-0"
       >
+        {elements.length === 0 ? (
+          <div className="preview-empty pointer-events-none">
+            <strong>No clips in the sequence</strong>
+            <p>Add media to the timeline to start editing.</p>
+          </div>
+        ) : elements.every(element => element.type === ElementType.AUDIO) ? (
+          <div className="preview-empty pointer-events-none"><strong>Audio-only sequence</strong></div>
+        ) : null}
         <div
           ref={containerRef}
           className="preview-canvas relative bg-black overflow-hidden"

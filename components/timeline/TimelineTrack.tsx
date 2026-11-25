@@ -190,7 +190,7 @@ const TimelineTrack: React.FC<TimelineTrackProps> = ({
       </div>
 
       {/* Track Content (Timeline) */}
-      <div className={`flex-grow relative h-full overflow-hidden ${!track.isVisible ? 'opacity-30' : ''}`} style={{ background: isAudioTrack ? 'rgb(var(--color-accent) / .04)' : 'var(--pp-bg-medium)' }}>
+      <div className={`timeline-track-lane flex-grow relative h-full overflow-hidden ${!track.isVisible ? 'opacity-30' : ''}`} style={{ background: isAudioTrack ? 'rgb(var(--color-accent) / .04)' : 'var(--pp-bg-medium)' }}>
         {elements.filter(el => el.trackId === track.id).map((el) => {
           const left = el.startTime * pixelsPerSecond;
           const width = el.duration * pixelsPerSecond;

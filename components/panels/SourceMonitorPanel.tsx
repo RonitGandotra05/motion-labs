@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { ElementType, type Track } from '../../types';
+import { ASSET_DRAG_ID } from '../../constants';
 import MonitorTransport from '../ui/MonitorTransport';
 
 export interface SourceClip {
@@ -23,9 +24,10 @@ interface SourceMonitorPanelProps {
     clip?: SourceClip | null;
     tracks: Track[];
     onInsertToTimeline?: (clip: SourceClip, range: SourceRange | undefined, placement: SourcePlacement) => void;
+    onDropAsset?: (assetId: string) => void;
 }
 
-const SourceMonitorPanel: React.FC<SourceMonitorPanelProps> = ({ clip, tracks, onInsertToTimeline }) => {
+const SourceMonitorPanel: React.FC<SourceMonitorPanelProps> = ({ clip, tracks, onInsertToTimeline, onDropAsset }) => {
     const [monitorZoom, setMonitorZoom] = useState('fit');
     const [isPlaying, setIsPlaying] = useState(false);
     const [currentTime, setCurrentTime] = useState(0);
@@ -36,6 +38,7 @@ const SourceMonitorPanel: React.FC<SourceMonitorPanelProps> = ({ clip, tracks, o
     const [videoTrack, setVideoTrack] = useState('auto');
     const [audioTrack, setAudioTrack] = useState('auto');
     const [outPoint, setOutPoint] = useState<number | null>(null);
+    const [assetOver, setAssetOver] = useState(false);
     const videoRef = useRef<HTMLVideoElement>(null);
     const audioRef = useRef<HTMLAudioElement>(null);
 
@@ -109,6 +112,12 @@ const SourceMonitorPanel: React.FC<SourceMonitorPanelProps> = ({ clip, tracks, o
     };
     const validIn = currentTime < (outPoint ?? duration);
     const validOut = currentTime > (inPoint ?? 0);
+    const acceptAsset = (event: React.DragEvent) => {
+        if (!onDropAsset || !event.dataTransfer.types.includes(ASSET_DRAG_ID)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'copy';
+        setAssetOver(true);
+    };
     const trackSelect = (type: 'video' | 'audio', value: string, change: (value: string) => void) => (
         <label className="source-target">
             {type === 'video' ? 'Video' : 'Audio'}
@@ -123,8 +132,21 @@ const SourceMonitorPanel: React.FC<SourceMonitorPanelProps> = ({ clip, tracks, o
     );
 
     return (
-        <div className="source-monitor relative flex flex-1 flex-col overflow-hidden bg-pp-darkest transition-colors h-full w-full"
+        <div className="source-monitor relative flex flex-1 flex-col overflow-x-hidden overflow-y-auto bg-pp-darkest transition-colors h-full w-full"
             role="group" aria-label="Source controls" tabIndex={0}
+            data-asset-over={assetOver}
+            onDragEnter={acceptAsset}
+            onDragOver={acceptAsset}
+            onDragLeave={event => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setAssetOver(false);
+            }}
+            onDrop={event => {
+                setAssetOver(false);
+                const id = event.dataTransfer.getData(ASSET_DRAG_ID);
+                if (!id || !onDropAsset) return;
+                event.preventDefault();
+                onDropAsset(id);
+            }}
             onKeyDown={event => {
                 if (!clip || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
                     (event.target as HTMLElement).closest('select')) return;
@@ -139,12 +161,12 @@ const SourceMonitorPanel: React.FC<SourceMonitorPanelProps> = ({ clip, tracks, o
                 if (key === ' ' && duration > 0 && !failed) togglePlay();
             }}>
             {/* Preview area */}
-            <div className="flex flex-1 w-full items-center justify-center overflow-hidden p-4 min-h-0">
+            <div className="source-preview flex flex-1 w-full items-center justify-center overflow-hidden">
                 {!clip ? (
                     <div className="source-empty text-pp-text-dim text-[11px]"
                         style={{ width: '80%', aspectRatio: '16/9', maxHeight: '100%' }}
                     >
-                        <span>Select media in your project to preview it before adding it to the timeline.</span>
+                        <span>{onDropAsset ? 'Select a project asset or drop it here to preview it.' : 'Select media in your project to preview it.'}</span>
                     </div>
                 ) : failed ? (
                     <p role="status" className="text-sm text-pp-text-dim">This source could not be played.</p>
@@ -214,7 +236,7 @@ const SourceMonitorPanel: React.FC<SourceMonitorPanelProps> = ({ clip, tracks, o
                 )}
             />
             {clip && !failed && duration > 0 && (
-                <div className="flex flex-wrap items-center gap-1 border-t border-pp-border px-3 py-1 text-xs">
+                <div className="flex shrink-0 flex-wrap items-center gap-1 border-t border-pp-border px-3 py-1 text-xs">
                     {duration > 0 && <>
                         <button type="button" className="pp-btn" disabled={!validIn}
                             onClick={() => setInPoint(currentTime)}>Mark in</button>

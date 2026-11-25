@@ -92,7 +92,9 @@ function App() {
   const timelineMax = Math.max(timelineMin, workspaceSize.height - 212);
   const libraryWidth = Math.min(libraryMax, workspaceOverrides.libraryWidth ?? preset.libraryWidth);
   const inspectorWidth = Math.min(inspectorMax, workspaceOverrides.inspectorWidth ?? preset.inspectorWidth);
-  const timelineHeight = Math.min(timelineMax, Math.max(timelineMin, workspaceOverrides.timelineHeight ?? Math.round(workspaceSize.height * preset.timelineRatio)));
+  const defaultTimelineHeight = Math.max(workspaceMode === 'edit' ? 300 : timelineMin,
+    Math.round(workspaceSize.height * preset.timelineRatio));
+  const timelineHeight = Math.min(timelineMax, Math.max(timelineMin, workspaceOverrides.timelineHeight ?? defaultTimelineHeight));
   const [audioLevels, setAudioLevels] = useState<[number, number]>([0, 0]);
   const [snapEnabled, setSnapEnabled] = useState(true); // Magnetic snap toggle
   const [showKeyboardShortcuts, setShowKeyboardShortcuts] = useState(false);
@@ -1010,6 +1012,13 @@ function App() {
       const src = getAssetUrl(asset);
       const metadata = await getAssetMetadata(asset);
       if (generation !== timelineGeneration.current) return false;
+      if (trackId !== undefined) {
+        const kind = asset.type === ElementType.AUDIO ? 'audio' : 'video';
+        const track = latestProject.current.tracks.find(item => item.id === trackId);
+        if (!track || track.isLocked || !isTrackTypeCompatible(track, kind)) {
+          throw new Error('Drop the media onto a compatible unlocked track.');
+        }
+      }
       if (range && (!metadata.duration || range.start < 0 || range.start >= Math.min(metadata.duration, range.end))) {
         throw new Error('Set a source range with the out point after the in point.');
       }
@@ -1044,6 +1053,17 @@ function App() {
     void getAssetMetadata(asset).then(({ duration, hasAudio }) => {
       setSourceClip(clip => clip?.assetId === asset.id ? { ...clip, duration, hasAudio } : clip);
     }).catch(() => {});
+  };
+
+  const handleDropSource = async (assetId: string) => {
+    const generation = timelineGeneration.current;
+    try {
+      const asset = await getAssetById(assetId);
+      if (!asset) throw new Error('This media is no longer in the project library.');
+      if (generation === timelineGeneration.current) handlePreviewAsset(asset);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Could not preview media.');
+    }
   };
 
   const frameAtPlayhead = (() => {
@@ -1824,7 +1844,10 @@ function App() {
           style={{ gridTemplateColumns: `${libraryWidth}px minmax(0, 1fr) ${inspectorWidth}px`, gridTemplateRows: `minmax(0, 1fr) 8px ${timelineHeight}px` }}>
           <section id="source-panel" aria-labelledby="source-heading" tabIndex={-1} className="editor-panel dock dock-source">
             <div className="dock-heading"><h2 id="source-heading">Source Monitor</h2></div>
-            <div className="dock-body"><SourceMonitorPanel clip={sourceClip} tracks={project.tracks} onInsertToTimeline={handleInsertSource} /></div>
+            <div className="dock-body">
+              <SourceMonitorPanel clip={sourceClip} tracks={project.tracks} onInsertToTimeline={handleInsertSource}
+                onDropAsset={handleDropSource} />
+            </div>
           </section>
 
           <section id="program-panel" aria-labelledby="program-heading" tabIndex={-1} className="editor-panel dock dock-program">

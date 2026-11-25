@@ -1,6 +1,6 @@
 import React, { useRef, useState, useEffect, useCallback, useMemo, useLayoutEffect } from 'react';
 import { Track, EditorElement, Marker } from '../../types';
-import { TIMELINE_TRACK_HEADER_WIDTH } from '../../constants';
+import { ASSET_DRAG_ID, ASSET_DRAG_TYPE_PREFIX, TIMELINE_TRACK_HEADER_WIDTH } from '../../constants';
 import TimelineTrack from './TimelineTrack';
 import { MousePointerIcon, ScissorsIcon, SlipIcon, RollIcon, ZoomInIcon, ZoomOutIcon, MagnetIcon, CompressIcon, FitIcon } from '../ui/Icons';
 
@@ -96,6 +96,7 @@ const Timeline: React.FC<TimelineProps> = ({
   const [snapIndicator, setSnapIndicator] = useState<{ time: number } | null>(null);
   const [gapContextMenu, setGapContextMenu] = useState<{ x: number; y: number; trackId: number; gapStart: number; gapEnd: number } | null>(null);
   const [selectedGap, setSelectedGap] = useState<{ trackId: number; gapStart: number; gapEnd: number } | null>(null);
+  const [dropTrackId, setDropTrackId] = useState<number | null>(null);
 
   const getTrackRowHeight = (track: Track) => track.type === 'audio' ? 58 : 40;
   const [waveformScale, setWaveformScale] = useState(1);
@@ -295,20 +296,32 @@ const Timeline: React.FC<TimelineProps> = ({
   }, [isDraggingPlayhead, dragState, pan, pixelsPerSecond, currentTime, elements, tracks, markers, onSeek, onEditClips, snapToNearestPoint]);
 
   // -- Library Asset Drop Logic --
-  const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'copy';
+  const canDropAsset = (event: React.DragEvent, track: Track) => {
+    const { types } = event.dataTransfer;
+    if (!onAddAsset || !types.includes(ASSET_DRAG_ID) || track.isLocked ||
+      (event.target as Element).closest('.pp-track-header')) return false;
+    if (track.type === 'audio') return types.includes(ASSET_DRAG_TYPE_PREFIX + 'audio');
+    return (track.type === 'video' || track.type === 'overlay') &&
+      (types.includes(ASSET_DRAG_TYPE_PREFIX + 'video') || types.includes(ASSET_DRAG_TYPE_PREFIX + 'image'));
   };
 
-  const handleDrop = (e: React.DragEvent, trackId: number) => {
-    e.preventDefault();
-    const assetId = e.dataTransfer.getData('application/react-frame-asset-id');
-    if (assetId && onAddAsset && tracks.some(track => track.id === trackId && !track.isLocked && track.type !== 'caption')) {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const x = e.clientX - rect.left - trackHeaderWidth;
-      const dropTime = Math.max(0, x / pixelsPerSecond);
-      onAddAsset(assetId, trackId, dropTime);
-    }
+  const handleDragOver = (event: React.DragEvent, track: Track) => {
+    if (!event.dataTransfer.types.includes(ASSET_DRAG_ID)) return;
+    event.preventDefault();
+    const accepted = canDropAsset(event, track);
+    event.dataTransfer.dropEffect = accepted ? 'copy' : 'none';
+    setDropTrackId(accepted ? track.id : null);
+  };
+
+  const handleDrop = (event: React.DragEvent, track: Track) => {
+    setDropTrackId(null);
+    if (!canDropAsset(event, track)) return;
+    event.preventDefault();
+    const assetId = event.dataTransfer.getData(ASSET_DRAG_ID);
+    if (!assetId) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = event.clientX - rect.left - trackHeaderWidth;
+    onAddAsset?.(assetId, track.id, Math.max(0, x / pixelsPerSecond));
   };
 
   const formatTimecode = (seconds: number) => {
@@ -721,8 +734,13 @@ const Timeline: React.FC<TimelineProps> = ({
               <React.Fragment key={track.id}>
                 <div
                   data-track-id={track.id}
-                  onDragOver={handleDragOver}
-                  onDrop={(e) => handleDrop(e, track.id)}
+                  data-asset-drop={dropTrackId === track.id}
+                  onDragEnter={event => handleDragOver(event, track)}
+                  onDragOver={event => handleDragOver(event, track)}
+                  onDragLeave={event => {
+                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropTrackId(null);
+                  }}
+                  onDrop={event => handleDrop(event, track)}
                   className="relative"
                 >
                   <TimelineTrack
