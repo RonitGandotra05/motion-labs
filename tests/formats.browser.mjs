@@ -148,17 +148,52 @@ try {
   if (engine === chromium) {
     await button('Export').click();
     const dialog = page.getByRole('dialog',{name:'Export settings'});
+    assert.equal(await dialog.getByRole('button',{name:/^4K UHD/}).getAttribute('aria-pressed'), 'true');
+    await dialog.getByText(/Output: 3840x3840 at 24 FPS/).waitFor();
+    await dialog.getByText(/Upscaling preserves framing/).waitFor();
     await dialog.getByRole('button',{name:/^HD 720p/}).click();
+    await dialog.getByLabel('Frame rate').selectOption('60');
+    await dialog.getByText(/repeats source frames to reach 60 FPS/).waitFor();
     const download = page.waitForEvent('download',{timeout:30000});
     await button('Export Video',dialog).click();
     const out = file('matrix.mp4');
     await (await download).saveAs(out);
-    const {streams} = JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-of','json',out]));
-    assert.ok(streams.some(stream => stream.codec_name === 'h264' && stream.width === 1280 && stream.height === 1280));
+    const {streams} = JSON.parse(execFileSync('ffprobe',['-v','error','-count_frames','-show_streams','-of','json',out]));
+    assert.ok(streams.some(stream => stream.codec_name === 'h264' && stream.width === 1280 && stream.height === 1280 &&
+      stream.avg_frame_rate === '60/1' && stream.r_frame_rate === '60/1'), JSON.stringify(streams));
     assert.ok(streams.some(stream => stream.codec_name === 'aac' && stream.channels === 2));
+
+    await button('Export').click();
+    await dialog.getByLabel('Export preset').selectOption('youtube');
+    await dialog.getByText(/Output: 3840x3840 at 24 FPS · 45 Mbps target/).waitFor();
+    await dialog.getByLabel('Export preset').selectOption('instagram');
+    await dialog.getByText(/Output: 1080x1920 at 30 FPS/).waitFor();
+    await dialog.getByText(/sequence fits inside the 9:16 frame with black bars/).waitFor();
+    const reel = page.waitForEvent('download',{timeout:30000});
+    await button('Export Video', dialog).click();
+    const reelFile = file('reel.mp4');
+    await (await reel).saveAs(reelFile);
+    const reelStreams = JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-of','json',reelFile])).streams;
+    assert.ok(reelStreams.some(stream => stream.codec_name === 'h264' && stream.width === 1080 &&
+      stream.height === 1920 && stream.avg_frame_rate === '30/1'), JSON.stringify(reelStreams));
+    assert.equal(await program.getByLabel('Sequence aspect ratio').inputValue(), '1:1');
+
+    await program.getByLabel('Sequence aspect ratio').selectOption('16:9');
+    await button('Export').click();
+    await dialog.getByLabel('Export preset').selectOption('youtube');
+    await dialog.getByLabel('Frame rate').selectOption('60');
+    await dialog.getByText(/Output: 3840x2160 at 60 FPS · 68 Mbps target/).waitFor();
+    const youtube = page.waitForEvent('download',{timeout:45000});
+    await button('Export Video', dialog).click();
+    const youtubeFile = file('youtube.mp4');
+    await (await youtube).saveAs(youtubeFile);
+    const youtubeStreams = JSON.parse(execFileSync('ffprobe',['-v','error','-count_frames','-show_streams','-of','json',youtubeFile])).streams;
+    assert.ok(youtubeStreams.some(stream => stream.codec_name === 'h264' && stream.width === 3840 &&
+      stream.height === 2160 && stream.avg_frame_rate === '60/1' && Number(stream.nb_read_frames) >= 120), JSON.stringify(youtubeStreams));
+    assert.ok(youtubeStreams.some(stream => stream.codec_name === 'aac' && stream.sample_rate === '48000'));
   }
   assert.deepEqual(errors,[]);
-  console.log(`${engine.name()} passed mixed batch import, preview, crop/zoom, stereo waveform magnification, reload${engine === chromium ? ', and square MP4 export' : ''}.`);
+  console.log(`${engine.name()} passed mixed batch import, preview, crop/zoom, stereo waveform magnification, reload${engine === chromium ? ', and square, Instagram Reels, and 4K 60 FPS YouTube MP4 exports' : ''}.`);
 } finally {
   await browser.close();
   await server.close();

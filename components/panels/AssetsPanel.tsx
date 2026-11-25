@@ -12,10 +12,10 @@ interface AssetsPanelProps {
   onPreviewAsset: (asset: MediaAsset) => void;
   onRemoveAsset: (id: string) => void;
   isAssetInUse: (id: string) => boolean;
-  mediaVersion: number;
+  projectId: string;
 }
 
-const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onPreviewAsset, onRemoveAsset, isAssetInUse, mediaVersion }) => {
+const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onPreviewAsset, onRemoveAsset, isAssetInUse, projectId }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const importInputRef = useRef<HTMLInputElement>(null);
   const [assetViewMode, setAssetViewMode] = useState<'sequence' | 'grid'>('sequence');
@@ -45,7 +45,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
 
   useEffect(() => {
     void refreshLibrary().catch(() => showError('Project media', 'The browser could not read the local media library.'));
-  }, [mediaVersion]);
+  }, [projectId]);
 
   useEffect(() => {
     const urls = assetPreviewUrlsRef.current;
@@ -219,7 +219,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
   };
 
   const refreshLibrary = async () => {
-    const assets = await getAssets();
+    const assets = await getAssets(projectId);
     setLibraryAssets(assets);
   };
 
@@ -246,7 +246,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
         setImportProgress({ current: index + 1, total: files.length });
         try {
           const prepared = await prepareMediaImport(file, phase => setImportProgress({ current: index + 1, total: files.length, phase }));
-          try { await saveAsset(prepared.blob, prepared.type, file.name); }
+          try { await saveAsset(prepared.blob, prepared.type, file.name, projectId); }
           finally { await prepared.release?.(); }
           if (prepared.convertedTo) conversions.push(`${file.name} → ${prepared.convertedTo}`);
         } catch (error) {
@@ -338,7 +338,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
       return;
     }
     try {
-      await deleteAsset(id);
+      await deleteAsset(id, projectId);
       onRemoveAsset(id);
       await refreshLibrary();
     } catch (error) {
@@ -437,7 +437,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
         const label = mode === 'screen' ? 'Screen' : type === ElementType.AUDIO ? 'Microphone' : 'Camera';
         try {
           if (!blob.size) throw new Error('The recording contains no media.');
-          await saveAsset(blob, type, `${label} recording ${new Date().toLocaleTimeString()}`);
+          await saveAsset(blob, type, `${label} recording ${new Date().toLocaleTimeString()}`, projectId);
           await refreshLibrary();
         } catch (error) {
           showError('Could not save recording', error instanceof Error ? error.message : 'Local storage is unavailable.');
@@ -537,7 +537,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
 
     const name = `Photo ${new Date().toLocaleTimeString()}.png`;
     try {
-      await saveAsset(blob, ElementType.IMAGE, name);
+      await saveAsset(blob, ElementType.IMAGE, name, projectId);
       await refreshLibrary();
     } catch (error) {
       showError('Could not save photo', error instanceof Error ? error.message : 'Local storage is unavailable.');

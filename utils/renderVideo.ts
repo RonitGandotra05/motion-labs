@@ -2,9 +2,9 @@ import { cropInsets, getTransitionState, mediaObjectFit } from './mediaGeometry'
 import { captionFontSize } from './captions';
 import { visualFilter } from './visualFilters';
 import { renderOrder } from './mediaTiming';
-import { ALL_FORMATS, AudioBufferSource, CanvasSink, CanvasSource, Input, Mp4OutputFormat, Output, UrlSource, WebMOutputFormat, canEncodeAudio, canEncodeVideo, type WrappedCanvas } from 'mediabunny';
+import { ALL_FORMATS, AudioBufferSource, CanvasSink, CanvasSource, Input, Mp4OutputFormat, Output, UrlSource, WebMOutputFormat, type WrappedCanvas } from 'mediabunny';
 import { ElementType, type EditorElement } from '../types';
-import { getExportDimensions, type ExportRenderRequest } from './exportVideo';
+import { checkVideoExport, getExportFrame, type ExportRenderRequest } from './exportVideo';
 import { audibleSource, sourceTimeAt } from './mediaTiming';
 import { renderTimelineAudio } from './timelineAudio';
 import { createExportTarget } from './exportTarget';
@@ -271,20 +271,22 @@ export const exportProjectVideo = async ({ elements, tracks = [], duration, aspe
   const codec = mp4 ? 'avc' : options.mimeType?.includes('vp8') ? 'vp8' : 'vp9';
   const audioCodec = mp4 ? 'aac' : 'opus';
   const fps = options.fps || 30;
-  const { width, height } = getExportDimensions(aspectRatio, options.presetId || 'full-hd');
+  const { width, height, contentWidth, contentHeight } = getExportFrame(aspectRatio, options.presetId || 'uhd-4k', options.outputAspectRatio);
   const bitrate = (options.bitrateMbps || 14) * 1_000_000;
-  if (!await canEncodeVideo(codec, { width, height, bitrate })) throw new Error('This browser cannot encode the selected video quality. Try a lower resolution or WebM.');
   const hasAudio = elements.some(clip => audibleSource(clip, tracks));
-  if (hasAudio && !await canEncodeAudio(audioCodec, { sampleRate: 48000, numberOfChannels: 2 })) {
-    throw new Error('This browser cannot encode audio in this format. Choose WebM or use a browser with AAC support for MP4.');
-  }
+  const audioBitrate = hasAudio ? options.videoAudioBitrate ?? 256_000 : undefined;
+  const formatError = await checkVideoExport(options.mimeType ?? 'video/webm', width, height, fps, bitrate, audioBitrate);
+  if (formatError) throw new Error(formatError);
   const file = await createExportTarget(`${options.filename}.${mp4 ? 'mp4' : 'webm'}`, mp4 ? 'video/mp4' : 'video/webm');
   const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
-  const ctx = canvas.getContext('2d', { alpha: false });
-  if (!ctx) { await file.abort(); throw new Error('Canvas export is not available.'); }
+  const outputContext = canvas.getContext('2d', { alpha: false });
+  const content = width === contentWidth && height === contentHeight ? canvas : document.createElement('canvas');
+  if (content !== canvas) { content.width = contentWidth; content.height = contentHeight; }
+  const ctx = content === canvas ? outputContext : content.getContext('2d', { alpha: false });
+  if (!ctx || !outputContext) { await file.abort(); throw new Error('Canvas export is not available.'); }
   const output = new Output({ target: file.target, format: mp4 ? new Mp4OutputFormat({ fastStart: 'fragmented' }) : new WebMOutputFormat() });
   const video = new CanvasSource(canvas, { codec, bitrate });
-  const audio = hasAudio ? new AudioBufferSource({ codec: audioCodec, bitrate: 256_000 }) : null;
+  const audio = audioBitrate ? new AudioBufferSource({ codec: audioCodec, bitrate: audioBitrate }) : null;
   output.addVideoTrack(video, { frameRate: fps });
   if (audio) output.addAudioTrack(audio);
   const resources = new Map<string, VisualResource>();
@@ -297,7 +299,7 @@ export const exportProjectVideo = async ({ elements, tracks = [], duration, aspe
     signal?.throwIfAborted();
     await document.fonts.ready;
     await output.start();
-    const frames = Math.ceil(duration * fps);
+    const frames = Math.ceil(duration * fps - 1e-7);
     for (let frame = 0; frame < frames; frame++) {
       signal?.throwIfAborted();
       const time = frame / fps;
@@ -327,8 +329,13 @@ export const exportProjectVideo = async ({ elements, tracks = [], duration, aspe
         if (!next.done && next.value) resources.set(el.id, next.value.canvas);
         else resources.delete(el.id);
       }
-      renderFrame(ctx, width, height, visuals, resources, time);
-      await video.add(time, Math.min(1 / fps, duration - time));
+      renderFrame(ctx, contentWidth, contentHeight, visuals, resources, time);
+      if (content !== canvas) {
+        outputContext.fillRect(0, 0, width, height);
+        outputContext.drawImage(content, (width - contentWidth) / 2, (height - contentHeight) / 2);
+      }
+      // Keep a constant frame cadence even when the last edit ends between frames.
+      await video.add(time, 1 / fps);
       for (const el of visuals) {
         if (time + 1 / fps >= el.startTime + el.duration) {
           const decoder = decoders.get(el.id);
@@ -353,6 +360,7 @@ export const exportProjectVideo = async ({ elements, tracks = [], duration, aspe
     await audioIterator?.return(undefined);
     for (const decoder of decoders.values()) { await decoder.iterator.return(undefined); decoder.input.dispose(); }
     canvas.width = canvas.height = 0;
+    if (content !== canvas) content.width = content.height = 0;
   }
 };
 

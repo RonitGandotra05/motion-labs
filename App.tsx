@@ -18,13 +18,14 @@ import ToolsPanel from './components/ui/ToolsPanel';
 import type { ToolMode } from './components/ui/ToolsPanel';
 import { ProjectState, Track, EditorElement, ElementType, ElementProps, Marker } from './types';
 import { DEFAULT_TRACKS, INITIAL_DURATION, PIXELS_PER_SECOND_DEFAULT, TIMELINE_TRACK_HEADER_WIDTH } from './constants';
-import { getAssetById, getAssets, saveProjectState, loadProjectState, withoutBlobUrls, type MediaAsset, type ProjectSnapshot } from './utils/db';
+import { getAssetById, saveProjectState, loadProjectState, loadArchivedProject, switchProject, defaultProjectIdentity, withoutBlobUrls, type ProjectIdentity, type MediaAsset, type ProjectSnapshot } from './utils/db';
 import { saveProjectToFile, openProjectFilePicker, loadProjectFromFile } from './utils/projectFile';
 import { probeMedia, type MediaMetadata } from './utils/probeMedia';
 import { timelineEnd, sourceTimeAt, renderOrder } from './utils/mediaTiming';
 import { historyManager, HistoryState } from './utils/history';
 import KeyboardShortcutsModal from './components/ui/KeyboardShortcutsModal';
 import ExportModal from './components/ui/ExportModal';
+import ProjectsDialog from './components/ui/ProjectsDialog';
 import {
   exportProjectVideo,
   exportProjectAudio,
@@ -59,10 +60,13 @@ function App() {
   const [isRestoring, setIsRestoring] = useState(true);
   const [storageStatus, setStorageStatus] = useState<'saving' | 'saved' | 'error'>('saved');
   const [storageError, setStorageError] = useState('');
+  const [missingMediaCount, setMissingMediaCount] = useState(0);
   const revision = useRef<string | null>(null);
   const currentWrite = useRef(Promise.resolve());
   const autosaveReady = useRef(false);
-  const [mediaVersion, setMediaVersion] = useState(0);
+  const [projectIdentity, setProjectIdentity] = useState(defaultProjectIdentity);
+  const [projectDialog, setProjectDialog] = useState<'open' | 'new' | null>(null);
+  const switchingProject = useRef(false);
   const assetUrls = useRef(new Map<string, string>());
   const assetMetadata = useRef(new Map<string, Promise<MediaMetadata>>());
   const timelineGeneration = useRef(0);
@@ -74,6 +78,15 @@ function App() {
       assetUrls.current.set(asset.id, url);
     }
     return url;
+  };
+  const loadProjectSources = async (elements: EditorElement[], projectId: string) => {
+    const ids = [...new Set(elements.flatMap(clip => clip.assetId ? [clip.assetId] : []))];
+    const assets: MediaAsset[] = [];
+    for (const id of ids) {
+      const asset = await getAssetById(id, projectId).catch(() => undefined);
+      if (asset) assets.push(asset);
+    }
+    return assets;
   };
   const restoreMedia = (elements: EditorElement[], assets: MediaAsset[]) => {
     const byId = new Map(assets.map(asset => [asset.id, asset]));
@@ -279,40 +292,55 @@ function App() {
         let snapshot = await loadProjectState();
         if (canceled) return;
         if (!snapshot) {
-          const legacy = localStorage.getItem(OLD_STORAGE_KEY);
-          if (legacy) {
-            snapshot = JSON.parse(legacy);
-            if (snapshot) {
-              snapshot.revision = await saveProjectState(snapshot, null);
-              localStorage.removeItem(OLD_STORAGE_KEY);
-            }
+          const raw = localStorage.getItem(OLD_STORAGE_KEY);
+          const legacy: ProjectSnapshot | null = raw ? JSON.parse(raw) : null;
+          const baseline = legacy ?? { elements: [], tracks: DEFAULT_TRACKS, markers: [], aspectRatio: '16:9' };
+          try {
+            await saveProjectState(baseline, null);
+            if (legacy) localStorage.removeItem(OLD_STORAGE_KEY);
+          } catch (error) {
+            if (!await loadProjectState()) throw error;
           }
+          snapshot = await loadProjectState();
         }
-        const assets = await getAssets();
+        if (canceled || !snapshot) return;
+        const identity = snapshot;
+        const assets = await loadProjectSources([...snapshot.elements, ...clipboardClips], identity.projectId);
         if (canceled) return;
-        revision.current = snapshot?.revision ?? null;
-        if (snapshot) {
-          const elements = restoreMedia(snapshot.elements, assets);
-          setProject(prev => ({
-            ...prev, elements,
-            duration: Math.max(INITIAL_DURATION, timelineEnd(elements)),
-            tracks: normalizeTrackTypes(snapshot.tracks.length ? snapshot.tracks : DEFAULT_TRACKS),
-            markers: snapshot.markers ?? []
-          }));
-          setPreviewAspectRatio(snapshot.aspectRatio ?? '16:9');
-        }
+        revision.current = snapshot.revision ?? null;
+        setProjectIdentity({ projectId: identity.projectId, name: identity.name, createdAt: identity.createdAt });
+        setStorageStatus('saved');
+        setStorageError('');
+        const elements = restoreMedia(snapshot.elements, assets);
+        setMissingMediaCount(new Set(elements.filter(clip => clip.assetId && !clip.props.src).map(clip => clip.assetId)).size);
+        setProject(prev => ({
+          ...prev, elements,
+          duration: Math.max(INITIAL_DURATION, timelineEnd(elements)),
+          tracks: normalizeTrackTypes(snapshot.tracks.length ? snapshot.tracks : DEFAULT_TRACKS),
+          markers: snapshot.markers ?? []
+        }));
+        setPreviewAspectRatio(snapshot.aspectRatio ?? '16:9');
         setClipboardClips(clips => restoreMedia(clips, assets).filter(clip => !clip.assetId || !!clip.props.src));
       } catch (error) {
-        if (!canceled) setStorageStatus('error');
+        if (!canceled) {
+          setStorageStatus('error');
+          setStorageError(error instanceof Error ? error.message : 'Reload to retry.');
+        }
         console.error('Failed to load project from IndexedDB:', error);
         return;
       }
       if (!canceled) setIsRestoring(false);
     }
+    const blocked = () => {
+      setStorageStatus('error');
+      setStorageError('Close other Motion Labs tabs to finish updating saved project storage.');
+    };
+    window.addEventListener('motionlabs-storage-blocked', blocked);
     void restore();
     const urls = assetUrls.current;
     return () => {
       canceled = true;
+      window.removeEventListener('motionlabs-storage-blocked', blocked);
       for (const url of urls.values()) URL.revokeObjectURL(url);
       urls.clear();
       assetMetadata.current.clear();
@@ -334,9 +362,9 @@ function App() {
       elements: project.elements, tracks: project.tracks, markers: project.markers, aspectRatio: previewAspectRatio
     };
     currentWrite.current = currentWrite.current.then(async () => {
-      if (!current) return;
+      if (!current || switchingProject.current) return;
       try {
-        revision.current = await saveProjectState(snapshot, revision.current);
+        revision.current = await saveProjectState(snapshot, revision.current, projectIdentity);
         if (current) setStorageStatus('saved');
       } catch (error) {
         if (current) {
@@ -347,7 +375,7 @@ function App() {
       }
     });
     return () => { current = false; };
-  }, [project.elements, project.tracks, project.markers, previewAspectRatio, isRestoring]);
+  }, [project.elements, project.tracks, project.markers, previewAspectRatio, isRestoring, projectIdentity]);
 
   useEffect(() => {
     const warnIfUnsaved = (event: BeforeUnloadEvent) => {
@@ -1007,7 +1035,7 @@ function App() {
     const pending = pendingAssets.current;
     pending.set(assetId, (pending.get(assetId) ?? 0) + 1);
     try {
-      const asset = await getAssetById(assetId);
+      const asset = await getAssetById(assetId, projectIdentity.projectId);
       if (!asset || asset.type === ElementType.LEGACY_HTML) throw new Error('This media is no longer in the project library.');
       const src = getAssetUrl(asset);
       const metadata = await getAssetMetadata(asset);
@@ -1058,7 +1086,7 @@ function App() {
   const handleDropSource = async (assetId: string) => {
     const generation = timelineGeneration.current;
     try {
-      const asset = await getAssetById(assetId);
+      const asset = await getAssetById(assetId, projectIdentity.projectId);
       if (!asset) throw new Error('This media is no longer in the project library.');
       if (generation === timelineGeneration.current) handlePreviewAsset(asset);
     } catch (error) {
@@ -1078,7 +1106,7 @@ function App() {
   async function matchFrame() {
     if (!frameAtPlayhead?.assetId) return;
     try {
-      const media = await getAssetById(frameAtPlayhead.assetId);
+      const media = await getAssetById(frameAtPlayhead.assetId, projectIdentity.projectId);
       if (!media) throw new Error('The source media is unavailable.');
       handlePreviewAsset(media, { time: sourceTimeAt(frameAtPlayhead, project.currentTime) });
       if (!isMobile) document.querySelector<HTMLElement>('#source-panel .source-monitor')?.focus();
@@ -1507,7 +1535,11 @@ function App() {
       setIsExportModalOpen(false); setExportInitialType(undefined);
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
-        console.error(error); alert(error instanceof Error ? error.message : 'Export failed.');
+        console.error(error);
+        if (error instanceof DOMException && error.name === 'OperationError') {
+          throw new Error('The browser encoder stopped while rendering. Try a lower resolution or frame rate, or choose another format.');
+        }
+        throw error;
       }
     } finally {
       exportController.current = null;
@@ -1515,66 +1547,78 @@ function App() {
     }
   };
 
-  // ==================== SAVE/LOAD PROJECT FILE HANDLERS ====================
+  const activeSnapshot = (): ProjectSnapshot => ({
+    elements: latestProject.current.elements, tracks: latestProject.current.tracks,
+    markers: latestProject.current.markers, aspectRatio: previewAspectRatio
+  });
 
-  /**
-   * Save the current project to a downloadable .motionlabs file
-   * This file can be shared and opened on any device
-   */
   const handleSaveProject = async () => {
     try {
-      await saveProjectToFile(
-        { elements: project.elements, tracks: project.tracks, markers: project.markers, aspectRatio: previewAspectRatio }
-      );
+      await saveProjectToFile(activeSnapshot(), projectIdentity.name, projectIdentity.projectId);
     } catch (error) {
-      console.error('Failed to save project:', error);
-      alert(error instanceof Error ? error.message : 'Failed to save project.');
+      alert(error instanceof Error ? error.message : 'Failed to save project backup.');
     }
   };
 
-  /**
-   * Load a project from a .motionlabs file
-   * Replaces the current project with the loaded one
-   */
-  const handleNewProject = () => {
-    if (project.elements.length && !confirm('Start a new timeline? You can undo this or save a project backup first.')) return;
+  const switchLocalProject = async (destination: Parameters<typeof switchProject>[3], assets: MediaAsset[] = []) => {
+    if (switchingProject.current || exportController.current) throw new Error('Finish the current operation before switching projects.');
+    switchingProject.current = true;
     timelineGeneration.current++;
-    saveToHistory();
-    setProject(prev => ({ ...prev, elements: [], tracks: normalizeTrackTypes(DEFAULT_TRACKS), markers: [],
-      selectedElementId: null, selectedElementIds: [], currentTime: 0, duration: INITIAL_DURATION, isPlaying: false }));
-    setPreviewAspectRatio('16:9');
-    setSourceClip(null);
-    setSequenceMarks({});
-    setFloatingPanel(null);
-  };
-
-  const handleLoadProject = async () => {
-    const file = await openProjectFilePicker();
-    if (!file) return;
-    if (latestProject.current.elements.length && !confirm('Opening this project will replace the current timeline. Continue?')) return;
-
     try {
-      const loaded = await loadProjectFromFile(file);
-      timelineGeneration.current++;
-      const elements = restoreMedia(loaded.elements, loaded.assets);
-      saveToHistory();
+      await currentWrite.current;
+      const next = await switchProject(activeSnapshot(), projectIdentity, revision.current, destination);
+      historyManager.clear();
+      for (const url of assetUrls.current.values()) URL.revokeObjectURL(url);
+      assetUrls.current.clear();
+      assetMetadata.current.clear();
+      const elements = restoreMedia(next.elements, assets);
+      setMissingMediaCount(new Set(elements.filter(clip => clip.assetId && !clip.props.src).map(clip => clip.assetId)).size);
+      revision.current = next.revision ?? null;
+      setProjectIdentity({ projectId: next.projectId, name: next.name, createdAt: next.createdAt });
       setProject(prev => ({
-        ...prev,
-        elements,
-        tracks: normalizeTrackTypes(loaded.tracks.length ? loaded.tracks : DEFAULT_TRACKS),
-        markers: loaded.markers ?? [],
-        selectedElementId: null,
-        selectedElementIds: [],
-        duration: Math.max(INITIAL_DURATION, timelineEnd(elements)),
-        isPlaying: false,
-        currentTime: 0
+        ...prev, elements, tracks: normalizeTrackTypes(next.tracks.length ? next.tracks : DEFAULT_TRACKS),
+        markers: next.markers ?? [], selectedElementId: null, selectedElementIds: [],
+        duration: Math.max(INITIAL_DURATION, timelineEnd(elements)), isPlaying: false, currentTime: 0
       }));
-      setPreviewAspectRatio(loaded.aspectRatio ?? '16:9');
+      setClipboardClips([]);
+      setPixelsPerSecond(PIXELS_PER_SECOND_DEFAULT);
+      setToolMode('pointer');
+      setPreviewAspectRatio(next.aspectRatio ?? '16:9');
       setSourceClip(null);
       setSequenceMarks({});
-      setMediaVersion(version => version + 1);
-    } catch (error) {
-      alert(error instanceof Error ? error.message : 'Failed to open project.');
+      setFloatingPanel(null);
+      setStorageStatus('saved');
+      setStorageError('');
+      setProjectDialog(null);
+    } finally {
+      switchingProject.current = false;
+    }
+  };
+
+  const createLocalProject = (name: string) => switchLocalProject({
+    name, snapshot: { elements: [], tracks: DEFAULT_TRACKS, markers: [], aspectRatio: '16:9' }
+  });
+
+  const openLocalProject = async (id: string) => {
+    const archive = await loadArchivedProject(id);
+    const assets = await loadProjectSources(archive.elements, id);
+    await switchLocalProject(id, assets);
+  };
+
+  const importLocalProject = async () => {
+    const file = await openProjectFilePicker();
+    if (!file) return;
+    const loaded = await loadProjectFromFile(file);
+    await switchLocalProject(loaded, loaded.files.map(asset => ({ ...asset, createdAt: Date.now() })));
+  };
+
+  const backupLocalProject = async (id: string) => {
+    if (id === projectIdentity.projectId) {
+      await saveProjectToFile(activeSnapshot(), projectIdentity.name, id);
+    } else {
+      const archive = await loadArchivedProject(id);
+      const { elements, tracks, markers, aspectRatio } = archive;
+      await saveProjectToFile({ elements, tracks, markers, aspectRatio }, archive.name, id);
     }
   };
 
@@ -1583,7 +1627,7 @@ function App() {
     onPreviewAsset: handlePreviewAsset,
     onRemoveAsset: handleRemovedAsset,
     isAssetInUse: assetInUse,
-    mediaVersion
+    projectId: projectIdentity.projectId
   };
 
   const selectedElement = project.elements.find(el => el.id === project.selectedElementId) || null;
@@ -1696,7 +1740,7 @@ function App() {
     />
   );
   const timeline = (
-    <Timeline
+    <Timeline key={projectIdentity.projectId}
       trackHeaderWidth={isMobile ? 156 : undefined}
       tracks={project.tracks}
       elements={project.elements}
@@ -1743,7 +1787,7 @@ function App() {
 
   if (isRestoring) return (
     <main className="editor-shell grid place-items-center bg-pp-darkest text-pp-text">
-      <div role="status">{storageStatus === 'error' ? 'Local project storage is unavailable. Reload to retry.' : 'Restoring project…'}</div>
+      <div role="status">{storageStatus === 'error' ? storageError || 'Local project storage is unavailable. Reload to retry.' : 'Restoring project…'}</div>
     </main>
   );
 
@@ -1751,11 +1795,15 @@ function App() {
     <div className="editor-shell flex flex-col overflow-hidden bg-pp-darkest text-pp-text">
       <div className="sr-only" role="status" aria-label="Project autosave">{storageStatus === 'saving' ? 'Saving project' : storageStatus === 'saved' ? 'Project saved locally' : 'Autosave failed'}</div>
       {storageStatus === 'error' && <div role="alert" className="bg-red-950 px-3 py-2 text-sm text-red-100">Project autosave failed. {storageError}</div>}
+      {missingMediaCount > 0 && <div role="alert" className="bg-red-950 px-3 py-2 text-sm text-red-100">
+        {missingMediaCount} source {missingMediaCount === 1 ? 'file is' : 'files are'} unavailable in this browser. Your timeline has been preserved.
+      </div>}
       <MenuBar
         commandMenus={commandMenus}
-        onNew={handleNewProject}
+        onNew={() => setProjectDialog('new')}
         onSave={handleSaveProject}
-        onLoad={handleLoadProject}
+        onLoad={() => setProjectDialog('open')}
+        projectName={projectIdentity.name}
         onExport={() => handleExport()}
         onExportAudio={handleExportAudio}
         onToggleTheme={toggleTheme}
@@ -1803,7 +1851,7 @@ function App() {
 
           {activeMobileTab === 'assets' && (
             <div id="compact-panel" role="tabpanel" aria-label="Media" className="compact-panel flex-1 overflow-hidden bg-pp-dark">
-              <AssetsPanel
+              <AssetsPanel key={projectIdentity.projectId}
                 {...assetPanelProps}
                 onAddElement={type => { void handleAddElement(type); setActiveMobileTab('timeline'); }}
                 onAddAsset={async id => { if (await handleAddAssetToTrack(id)) setActiveMobileTab('timeline'); }}
@@ -1894,7 +1942,7 @@ function App() {
             </div>
             <div className="dock-body">
               {activeLeftBottomTab === 'project'
-                ? <AssetsPanel {...assetPanelProps} onAddAsset={handleAddAssetToTrack} />
+                ? <AssetsPanel key={projectIdentity.projectId} {...assetPanelProps} onAddAsset={handleAddAssetToTrack} />
                 : activeLeftBottomTab === 'effects' ? <EffectsPanel element={effectTarget} onApply={handlePropertyUpdate} />
                   : captionsPanel}
             </div>
@@ -1924,11 +1972,13 @@ function App() {
         }}><label className="flex flex-col gap-2">Clip name<input className="pp-input" value={renameValue} onChange={event => setRenameValue(event.target.value)} /></label><button className="pp-btn self-end" disabled={!renameValue.trim()} type="submit">Rename</button></form>}
       </PanelDialog>}
 
+      {projectDialog && <ProjectsDialog key={projectDialog} mode={projectDialog} onClose={() => setProjectDialog(null)}
+        onCreate={createLocalProject} onOpen={openLocalProject} onImport={importLocalProject} onBackup={backupLocalProject} />}
       <KeyboardShortcutsModal
         isOpen={showKeyboardShortcuts}
         onClose={() => setShowKeyboardShortcuts(false)}
       />
-      <ExportModal
+      <ExportModal key={projectIdentity.projectId}
         isOpen={isExportModalOpen}
         onClose={() => {
           setIsExportModalOpen(false);

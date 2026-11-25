@@ -17,6 +17,7 @@ interface MenuBarProps {
     onNew: () => void;
     onSave: () => void;
     onLoad: () => void;
+    projectName: string;
     onExport: () => void;
     onExportAudio: () => void;
     onToggleTheme: () => void;
@@ -26,7 +27,7 @@ interface MenuBarProps {
 }
 
 const MenuBar: React.FC<MenuBarProps> = ({
-    onNew, onSave, onLoad, onExport, onExportAudio,
+    onNew, onSave, onLoad, projectName, onExport, onExportAudio,
     onToggleTheme, isDarkMode, activeWorkspace, onWorkspaceChange, commandMenus
 }) => {
     const [activeMenu, setActiveMenu] = useState<string | null>(null);
@@ -101,6 +102,7 @@ const MenuBar: React.FC<MenuBarProps> = ({
                 <div className="editor-brand">
                     <img src="/favicon.svg" alt="" width="36" height="36" />
                     <span>Motion<span className="brand-light"> Labs</span></span>
+                    <button type="button" className="header-project-name" title={projectName} aria-label={`Open projects, current project ${projectName}`} onClick={onLoad}>{projectName}</button>
                 </div>
                 <nav className="workspace-switcher" aria-label="Workspace">
                     {([['edit', 'Edit'], ['color', 'Color'], ['audio', 'Audio']] as const).map(([id, name]) => (

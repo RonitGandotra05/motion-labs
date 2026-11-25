@@ -26,7 +26,7 @@ Motion Labs puts the Source Monitor, Program Monitor, and Timeline on screen tog
 2. **Build your sequence.** Use the **+** beside an asset to add it to the timeline. Desktop users can also drag media onto a track or double-click an asset. Adding a video with audio creates linked video and audio clips. Use **Mark in** and **Mark out** in the Source Monitor to add only the part you need.
 3. **Make it yours.** Select a clip, open **Properties**, and adjust its position, size, styling, sound, or transitions. Use **Color** for grading. Set a landscape, portrait, or square aspect ratio beside the preview timecode.
 4. **Find your rhythm.** Move and trim clips, split at the playhead, snap to nearby edges, and add markers. On smaller screens, **Add text**, **Split**, and **Delete** sit directly below the preview; scroll the action row if needed.
-5. **Save or share.** **Save** downloads a portable `.motionlabs` project with its media. **Open** restores it, including markers and sequence framing. **Export** opens video/audio settings with the formats your browser supports.
+5. **Save or share.** **File → New project** keeps your current project in this browser and starts a separate project. **File → Open project** lists your saved projects and their storage use. It can also import a portable `.motionlabs` backup. **File → Save project** downloads a backup with the timeline, markers, framing, and full media library.
 
 > Your media library and editing state are stored locally in IndexedDB. **File → New project** starts a fresh timeline using the same media library. Download a project file to back up or move your work.
 
@@ -92,11 +92,16 @@ npm run test:editor # Chromium editor and project recovery checks
 npm run test:media  # Chromium import, export, and long-source checks
 npm run test:webkit # WebKit media storage and reload checks
 npm run test:formats # Mixed-format imports, crop, zoom, waveforms, and export
+npm run test:projects # IndexedDB migration, project history, backup, and deletion
 npm run build       # Create the production app in dist/
 npm run preview     # Preview the production build
 ```
 
 Browser suites require FFmpeg and FFprobe on PATH and the corresponding Playwright browsers. Set `TEST_LONG_EXPORT=1` for a full 13-minute 720p encode.
+
+Video export starts at 4K and matches sampled footage cadence by default. The YouTube preset uses SDR MP4 with a resolution- and frame-rate-specific bitrate. The Instagram Reels preset exports 1080 × 1920 at 30 FPS by default, offers 1440 × 2560, and fits wider sequences inside the vertical frame. The dialog shows output dimensions, target bitrates, and whether frame sampling or upscaling is needed.
+
+Local projects retain their existing media files when you switch projects. Archive deletion frees that project's media. Browser storage can be cleared or evicted, so keep downloadable project backups for work you need to retain.
 
 Styles are compiled locally with Tailwind and PostCSS, so the editor does not depend on a runtime styling CDN.
 

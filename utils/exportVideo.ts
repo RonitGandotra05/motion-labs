@@ -24,6 +24,8 @@ export interface ExportOptions {
   presetId?: ExportPreset['id'];
   mimeType?: string;
   bitrateMbps?: number;
+  outputAspectRatio?: string;
+  videoAudioBitrate?: number;
   // Audio-specific options
   audioFormatId?: 'wav' | 'webm' | 'm4a';
   sampleRate?: 44100 | 48000;
@@ -95,6 +97,27 @@ export const getExportDimensions = (aspectRatio: string, presetId: ExportPreset[
     width: toEven(preset.longEdge * ratio),
     height: toEven(preset.longEdge)
   };
+};
+
+export const getExportFrame = (aspectRatio: string, presetId: ExportPreset['id'], outputAspectRatio = aspectRatio) => {
+  const output = getExportDimensions(outputAspectRatio, presetId);
+  if (outputAspectRatio === aspectRatio) return { ...output, contentWidth: output.width, contentHeight: output.height };
+  const ratio = parseAspectRatio(aspectRatio);
+  const width = Math.min(output.width, toEven(output.height * ratio));
+  const height = Math.min(output.height, toEven(output.width / ratio));
+  return { ...output, contentWidth: width, contentHeight: height };
+};
+
+export const checkVideoExport = async (mimeType: string, width: number, height: number, fps: number, bitrate: number, audioBitrate?: number) => {
+  const { canEncodeAudio, canEncodeVideo } = await import('mediabunny');
+  const mp4 = mimeType === 'video/mp4';
+  const codec = mp4 ? 'avc' : mimeType.includes('vp8') ? 'vp8' : 'vp9';
+  // Mediabunny passes the additional options through to the WebCodecs config.
+  const config = { width, height, bitrate, framerate: fps };
+  if (!await canEncodeVideo(codec, config)) return 'This browser cannot encode this resolution, frame rate and format together. Try a lower setting or change formats.';
+  if (audioBitrate && !await canEncodeAudio(mp4 ? 'aac' : 'opus', { sampleRate: 48000, numberOfChannels: 2, bitrate: audioBitrate })) {
+    return 'This browser cannot encode audio in this format. Choose another video format or try another browser.';
+  }
 };
 
 export const exportProjectVideo = async (request: ExportRenderRequest) => (await import('./renderVideo')).exportProjectVideo(request);

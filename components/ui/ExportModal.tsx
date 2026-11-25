@@ -1,12 +1,14 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import useDialog from './useDialog';
 import { audibleSource } from '../../utils/mediaTiming';
+import { dominantFrameRate, effectiveFrameRate, qualityBitrate, readVideoFrameRate, supportedFrameRates, type ExportProfile } from '../../utils/exportQuality';
 import { DownloadIcon, MusicIcon, VideoIcon } from './Icons';
 import {
     ExportFormatOption,
     ExportOptions,
     ExportPreset,
     ExportAudioFormatOption,
+    checkVideoExport,
     getExportDimensions,
     getSupportedAudioFormats
 } from '../../utils/exportVideo';
@@ -79,11 +81,55 @@ const ExportModal: React.FC<ExportModalProps> = ({
 
     // Video options
     const [includeCaptions, setIncludeCaptions] = useState(true);
-    const [fps, setFps] = useState(30);
-    const [presetId, setPresetId] = useState<ExportPreset['id']>('full-hd');
+    const [profile, setProfile] = useState<ExportProfile>('quality');
+    const [frameRate, setFrameRate] = useState<number | 'auto'>('auto');
+    const [presetId, setPresetId] = useState<ExportPreset['id']>('uhd-4k');
     const [formatMimeType, setFormatMimeType] = useState(formats[0]?.mimeType || 'video/webm');
     const selectedPreset = presets.find((preset) => preset.id === presetId) || presets[0];
-    const dimensions = selectedPreset ? getExportDimensions(aspectRatio, selectedPreset.id) : { width: 1920, height: 1080 };
+    const outputAspect = profile === 'instagram' ? '9:16' : aspectRatio;
+    const dimensions = getExportDimensions(outputAspect, selectedPreset?.id ?? 'uhd-4k');
+    const videoClips = useMemo(() => elements.filter(clip => clip.type === ElementType.VIDEO &&
+        !clip.props.isFreezeFrame && tracks.find(track => track.id === clip.trackId)?.isVisible !== false), [elements, tracks]);
+    const videoSources = useMemo(() => [...new Set(videoClips.flatMap(clip => clip.props.src ? [clip.props.src] : []))], [videoClips]);
+    const [analysis, setAnalysis] = useState<{ sources: string[]; rates: Record<string, number> }>();
+    useEffect(() => {
+        if (!isOpen || exportMediaType !== 'video' || videoSources.length === 0) return;
+        let active = true;
+        const inspect = async () => {
+            const rates: Record<string, number> = {};
+            for (const source of videoSources) {
+                if (!active) return;
+                rates[source] = await readVideoFrameRate(source).catch(() => 0);
+            }
+            if (active) setAnalysis({ sources: videoSources, rates });
+        };
+        void inspect();
+        return () => { active = false; };
+    }, [isOpen, exportMediaType, videoSources]);
+    const analyzing = videoSources.length > 0 && analysis?.sources !== videoSources;
+    const rates = analysis?.sources === videoSources ? analysis.rates : {};
+    const dominant = dominantFrameRate(videoClips, rates);
+    const matchedFps = Math.max(1, Math.min(60, dominant || 30));
+    const fps = frameRate === 'auto' ? (profile === 'instagram' ? 30 : matchedFps) : frameRate;
+    const videoBitrate = selectedPreset ? qualityBitrate(profile, selectedPreset, fps) : 45;
+    const embeddedAudioBitrate = profile === 'instagram' ? 128_000 : 256_000;
+    const sourceRates = [...new Set(videoClips.map(clip => effectiveFrameRate(clip, rates)).filter(Boolean))].sort((a, b) => a - b);
+    const repeats = sourceRates.some(rate => rate < fps - 0.02);
+    const drops = sourceRates.some(rate => rate > fps + 0.02);
+    const missingRates = videoClips.some(clip => !clip.props.src || !(rates[clip.props.src] > 0));
+    const sequenceDimensions = getExportDimensions(aspectRatio, presetId);
+    const upscaled = elements.some(clip => {
+        if (tracks.find(track => track.id === clip.trackId)?.isVisible === false || clip.type !== ElementType.VIDEO && clip.type !== ElementType.IMAGE) return false;
+        const { sourceWidth, sourceHeight } = clip.props;
+        const scale = Math.min(dimensions.width / sequenceDimensions.width, dimensions.height / sequenceDimensions.height);
+        return sourceWidth && sourceHeight && Math.max(sourceWidth, sourceHeight) < Math.max(sequenceDimensions.width, sequenceDimensions.height) * scale;
+    });
+    const selectProfile = (next: ExportProfile) => {
+        setProfile(next);
+        setPresetId(next === 'instagram' ? 'full-hd' : 'uhd-4k');
+        setFrameRate('auto');
+        setFormatMimeType(formats[0]?.mimeType ?? 'video/mp4');
+    };
 
     // Audio options
     const [audioFormatId, setAudioFormatId] = useState<ExportAudioFormatOption['id']>('wav');
@@ -94,29 +140,23 @@ const ExportModal: React.FC<ExportModalProps> = ({
     const selectedAudioFormat = availableAudioFormats.find(f => f.id === audioFormatId) || availableAudioFormats[0];
 
     const capabilityKey = exportMediaType === 'video'
-        ? `${formatMimeType}:${dimensions.width}x${dimensions.height}:${selectedPreset?.bitrateMbps}:${includesAudio}`
+        ? `${formatMimeType}:${dimensions.width}x${dimensions.height}:${fps}:${videoBitrate}:${includesAudio ? embeddedAudioBitrate : 0}`
         : `${audioFormatId}:${sampleRate}:${channels}`;
     const [capability, setCapability] = useState<{ key: string; error?: string }>();
     useEffect(() => {
         if (!isOpen || isExporting || isEmptyTimeline || exportMediaType === 'video' && !formats.length) return;
         let current = true;
         const check = async () => {
-            const { canEncodeAudio, canEncodeVideo } = await import('mediabunny');
             if (exportMediaType === 'audio') {
+                const { canEncodeAudio } = await import('mediabunny');
                 const codec = audioFormatId === 'm4a' ? 'aac' : audioFormatId === 'webm' ? 'opus' : 'pcm-s16';
                 if (!await canEncodeAudio(codec, { sampleRate, numberOfChannels: channels })) {
                     return 'This audio format and sample rate are unavailable. Choose WAV or a different sample rate.';
                 }
                 return;
             }
-            const mp4 = formatMimeType === 'video/mp4';
-            const codec = mp4 ? 'avc' : formatMimeType.includes('vp8') ? 'vp8' : 'vp9';
-            if (!await canEncodeVideo(codec, { ...dimensions, bitrate: (selectedPreset?.bitrateMbps ?? 14) * 1_000_000 })) {
-                return 'This format and resolution are unavailable. Choose a lower resolution or a different format.';
-            }
-            if (includesAudio && !await canEncodeAudio(mp4 ? 'aac' : 'opus', { sampleRate: 48000, numberOfChannels: 2 })) {
-                return 'This format cannot include the sequence audio in this browser. Choose another video format.';
-            }
+            return checkVideoExport(formatMimeType, dimensions.width, dimensions.height, fps, videoBitrate * 1_000_000,
+                includesAudio ? embeddedAudioBitrate : undefined);
         };
         void check().then(error => {
             if (current) setCapability({ key: capabilityKey, error });
@@ -147,6 +187,9 @@ const ExportModal: React.FC<ExportModalProps> = ({
         }
     }, [formats]);
 
+    const [renderFailure, setRenderFailure] = useState<{ key: string; message: string }>();
+    useEffect(() => { if (!isOpen) setRenderFailure(undefined); }, [isOpen]);
+
     if (!isOpen) return null;
 
     const currentExtension = exportMediaType === 'audio'
@@ -172,14 +215,24 @@ const ExportModal: React.FC<ExportModalProps> = ({
                 fps,
                 presetId,
                 mimeType: formatMimeType,
-                bitrateMbps: selectedPreset?.bitrateMbps || 14
+                bitrateMbps: videoBitrate,
+                outputAspectRatio: outputAspect,
+                videoAudioBitrate: embeddedAudioBitrate
             });
         }
+    };
+
+    const attemptExport = () => {
+        setRenderFailure(undefined);
+        void handleExportClick().catch(error => setRenderFailure({
+            key: capabilityKey, message: error instanceof Error ? error.message : 'The export failed. Try again with different settings.'
+        }));
     };
 
     const checkingFormat = !isEmptyTimeline && (exportMediaType === 'audio' || formats.length > 0) && capability?.key !== capabilityKey;
     const formatError = capability?.key === capabilityKey ? capability.error : undefined;
     const isExportDisabled = checkingFormat || !!formatError || !filename.trim() || isExporting || isEmptyTimeline ||
+        (exportMediaType === 'video' && frameRate === 'auto' && profile !== 'instagram' && analyzing) ||
         (exportMediaType === 'video' && formats.length === 0) ||
         (exportMediaType === 'audio' && availableAudioFormats.length === 0);
 
@@ -264,12 +317,22 @@ const ExportModal: React.FC<ExportModalProps> = ({
                     {exportMediaType === 'video' && (
                         <>
                             <div className="space-y-1">
+                                <label htmlFor="export-profile" className="text-xs font-semibold text-gray-500 uppercase">Export preset</label>
+                                <select id="export-profile" className="pp-input w-full rounded border px-3 py-2 text-sm"
+                                    value={profile} onChange={event => selectProfile(event.target.value as ExportProfile)}>
+                                    <option value="quality">Highest quality (4K)</option>
+                                    <option value="youtube">YouTube (4K SDR)</option>
+                                    <option value="instagram">Instagram Reels (vertical 1080p)</option>
+                                </select>
+                            </div>
+                            <div className="space-y-1">
                                 <label className="text-xs font-semibold text-gray-500 uppercase">Resolution</label>
                                 <div className="grid grid-cols-2 gap-2">
-                                    {presets.map((preset) => (
+                                    {presets.filter(preset => profile !== 'instagram' || preset.id === 'full-hd' || preset.id === 'qhd').map((preset) => (
                                         <button
                                             key={preset.id}
                                             onClick={() => setPresetId(preset.id)}
+                                            aria-pressed={presetId === preset.id}
                                             className={`rounded border px-3 py-2 text-left text-sm transition ${presetId === preset.id
                                                 ? 'bg-pp-accent border-pp-border-light text-[var(--pp-on-accent)]'
                                                 : 'bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
@@ -277,7 +340,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
                                         >
                                             <div className="font-medium">{preset.label}</div>
                                             <div className="text-[11px] opacity-80">
-                                                {getExportDimensions(aspectRatio, preset.id).width}x{getExportDimensions(aspectRatio, preset.id).height}
+                                                {getExportDimensions(outputAspect, preset.id).width}x{getExportDimensions(outputAspect, preset.id).height}
                                             </div>
                                         </button>
                                     ))}
@@ -285,21 +348,15 @@ const ExportModal: React.FC<ExportModalProps> = ({
                             </div>
 
                             <div className="space-y-1">
-                                <label className="text-xs font-semibold text-gray-500 uppercase">Frame Rate</label>
-                                <div className="grid grid-cols-3 gap-2">
-                                    {[24, 30, 60].map((rate) => (
-                                        <button
-                                            key={rate}
-                                            onClick={() => setFps(rate)}
-                                            className={`py-2 rounded border text-sm font-medium transition ${fps === rate
-                                                    ? 'bg-pp-accent border-pp-border-light text-[var(--pp-on-accent)]'
-                                                    : 'bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
-                                                }`}
-                                        >
-                                            {rate} FPS
-                                        </button>
+                                <label className="text-xs font-semibold text-gray-500 uppercase" htmlFor="export-frame-rate">Frame rate</label>
+                                <select id="export-frame-rate" className="pp-input w-full rounded border px-3 py-2 text-sm"
+                                    value={frameRate} onChange={event => setFrameRate(event.target.value === 'auto' ? 'auto' : Number(event.target.value))}>
+                                    <option value="auto">{profile === 'instagram' ? 'Recommended · 30 FPS' :
+                                        analyzing ? 'Match footage · Reading source…' : `Match footage · ${matchedFps} FPS`}</option>
+                                    {supportedFrameRates.filter(rate => profile !== 'instagram' || rate >= 30).map((rate) => (
+                                        <option key={rate} value={rate}>{rate} FPS</option>
                                     ))}
-                                </div>
+                                </select>
                             </div>
 
                             <div className="space-y-1">
@@ -310,6 +367,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
                                     </div>
                                 ) : (
                                     <select
+                                        aria-label="Video format"
                                         value={formatMimeType}
                                         onChange={(e) => setFormatMimeType(e.target.value)}
                                         className="w-full rounded border border-gray-300 bg-gray-50 px-3 py-2 text-sm text-gray-900 focus:outline-none focus:border-pp-border-light dark:bg-gray-800 dark:border-gray-700 dark:text-white"
@@ -332,8 +390,21 @@ const ExportModal: React.FC<ExportModalProps> = ({
 
                             <div className="p-3 bg-pp-light rounded text-xs text-pp-text-bright">
                                 <p>Estimated Duration: {Math.round(duration * 10) / 10} seconds</p>
-                                <p className="mt-1 opacity-75">Output: {dimensions.width}x{dimensions.height} at {fps} FPS</p>
-                                <p className="mt-1 opacity-75">Codec: {formats.find((format) => format.mimeType === formatMimeType)?.label || 'WebM'}</p>
+                                <p className="mt-1">Output: {dimensions.width}x{dimensions.height} at {fps} FPS · {videoBitrate} Mbps target</p>
+                                <p className="mt-1 opacity-75">{formats.find((format) => format.mimeType === formatMimeType)?.label ?? 'Format unavailable'}</p>
+                                {includesAudio && <p className="mt-1 opacity-75">Stereo audio · 48 kHz · {embeddedAudioBitrate / 1000} kbps target</p>}
+                                {outputAspect !== aspectRatio && <p className="mt-2">Your {aspectRatio} sequence fits inside the {outputAspect} frame with black bars. Change the sequence aspect ratio to fill the frame.</p>}
+                                {upscaled && <p className="mt-2">Some source media is smaller than the output. Upscaling preserves framing and cannot add captured detail.</p>}
+                                {analyzing ? <p className="mt-2" role="status">Reading source frame rates…</p> : (
+                                    <div className="mt-2 space-y-1">
+                                        {sourceRates.length > 0 && <p>Footage cadence: {sourceRates.join(', ')} FPS (sampled, after speed changes).</p>}
+                                        {sourceRates.length > 1 && frameRate === 'auto' && profile !== 'instagram' && <p>Match footage uses the cadence with the most timeline time.</p>}
+                                        {missingRates && <p>Some footage rates could not be measured. Match footage uses detected rates or defaults to 30 FPS.</p>}
+                                        {!videoClips.length && frameRate === 'auto' && <p>No moving video on the timeline. Using 30 FPS.</p>}
+                                        {(repeats || drops) && <p>The export {repeats && drops ? 'repeats or skips' : repeats ? 'repeats' : 'skips'} source frames to reach {fps} FPS. It does not synthesize motion.</p>}
+                                    </div>
+                                )}
+                                {profile !== 'quality' && formatMimeType !== 'video/mp4' && <p className="mt-2">For this platform preset, choose MP4 (H.264 + AAC) for the recommended upload format.</p>}
                             </div>
                         </>
                     )}
@@ -449,6 +520,9 @@ const ExportModal: React.FC<ExportModalProps> = ({
                 {!isExporting && (checkingFormat || formatError) && (
                     <p role="status" className="mt-3 text-sm text-pp-text-dim">{formatError ?? 'Checking export format…'}</p>
                 )}
+                {!isExporting && renderFailure?.key === capabilityKey && (
+                    <p role="alert" className="mt-3 rounded border border-red-500/50 p-2 text-sm">{renderFailure.message}</p>
+                )}
                 <div className="mt-6 flex justify-end space-x-3">
                     <button
                         onClick={isExporting ? onCancelExport : onClose}
@@ -457,7 +531,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
                         {isExporting ? 'Cancel export' : 'Cancel'}
                     </button>
                     <button
-                        onClick={handleExportClick}
+                        onClick={attemptExport}
                         disabled={isExportDisabled}
                         className={`px-4 py-2 rounded text-sm font-medium text-[var(--pp-on-accent)] transition shadow-sm flex items-center gap-2 ${
                             isExportDisabled ? 'bg-gray-400 cursor-not-allowed' : 'bg-pp-accent hover:bg-pp-accent-hover'

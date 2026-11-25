@@ -81,10 +81,10 @@ try {
   await page.getByRole('menuitem', { name:'Export video',exact:true }).click();
   const dialog = page.getByRole('dialog', { name:'Export settings' });
   assert.ok(await dialog.getByText('.mp4', {exact:true}).isVisible());
-  await dialog.locator('select').selectOption('video/webm;codecs=vp9,opus');
+  await dialog.getByLabel('Video format').selectOption('video/webm;codecs=vp9,opus');
   await dialog.getByRole('button',{name:'Export Video',exact:true}).click();
   await page.getByRole('progressbar',{name:'Export progress'}).waitFor();
-  assert.equal(await dialog.locator('select').inputValue(),'video/webm;codecs=vp9,opus');
+  assert.equal(await dialog.getByLabel('Video format').inputValue(),'video/webm;codecs=vp9,opus');
   await dialog.getByRole('button',{name:'Cancel export',exact:true}).click();
   await dialog.getByRole('button',{name:'Export Video',exact:true}).waitFor({state:'visible'});
   await page.waitForFunction(()=>!document.querySelector('progress'));

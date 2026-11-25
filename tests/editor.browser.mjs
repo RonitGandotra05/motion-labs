@@ -318,10 +318,17 @@ try {
   await (await backup).saveAs(file);
   assert.equal((await readFile(file)).subarray(0, 12).toString(), 'MOTIONLABS2\n');
 
-  page.once('dialog', dialog => dialog.accept());
   await menu('File', 'New project');
+  const newProject = page.getByRole('dialog', { name: 'New project' });
+  await newProject.getByLabel('Project name').fill('Second edit');
+  await button('Create project', newProject).click();
+  await newProject.waitFor({ state: 'hidden' });
   assert.equal((await saved()).elements.length, 0);
-  await menu('Edit', 'Undo');
+  assert.equal(await page.locator('[data-media-asset]').count(), 0);
+  await menu('File', 'Open project');
+  const history = page.getByRole('dialog', { name: 'Open project' });
+  await button('Open Untitled project', history).click();
+  await history.waitFor({ state: 'hidden' });
   assert.equal((await saved()).elements.length, 4);
   await page.reload();
   await clips.nth(3).waitFor();
@@ -339,17 +346,18 @@ try {
   await button('Delete').click();
   await page.getByText('silent.mp4', { exact: true }).waitFor({ state: 'hidden' });
 
-  page.once('dialog', dialog => dialog.accept());
   const revisionBeforeOpen = (await saved()).revision;
-  const chooser = page.waitForEvent('filechooser');
   await menu('File', 'Open project');
+  const chooser = page.waitForEvent('filechooser');
+  await button('Open backup file…', history).click();
   await (await chooser).setFiles(file);
   for (let attempt = 0; attempt < 100 && (await readProject(page)).revision === revisionBeforeOpen; attempt++) {
     await page.waitForTimeout(50);
   }
   assert.notEqual((await readProject(page)).revision, revisionBeforeOpen);
   project = await saved();
-  assert.equal(await page.locator('[data-media-asset]').count(), 1);
+  await page.getByText('silent.mp4', { exact: true }).waitFor();
+  assert.equal(await page.locator('[data-media-asset]').count(), 2);
   assert.equal(project.elements.length, 4);
   assert.equal(project.markers.length, 1);
   assert.ok(project.elements.every(clip => clip.assetId));
@@ -367,9 +375,9 @@ try {
     assets: [{ id: 'legacy-source', name: 'legacy.mp4', type: 'VIDEO', mimeType: 'video/mp4',
       data: 'data:video/mp4;base64,' + (await readFile(source)).toString('base64') }]
   };
-  page.once('dialog', dialog => dialog.accept());
-  const legacyChooser = page.waitForEvent('filechooser');
   await menu('File', 'Open project');
+  const legacyChooser = page.waitForEvent('filechooser');
+  await button('Open backup file…', history).click();
   await (await legacyChooser).setFiles({ name: 'legacy.motionlabs', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(legacy)) });
   await page.getByText('legacy.mp4', { exact: true }).waitFor();
   assert.equal((await saved()).elements.length, 5);
@@ -377,15 +385,13 @@ try {
   assert.equal(await legacyOverlay.getAttribute('sandbox'), '');
   await legacyOverlay.contentFrame().getByText('Saved overlay content', { exact: true }).waitFor();
   await button('Export').click();
-  const exportWarning = page.waitForEvent('dialog').then(async dialog => {
-    const message = dialog.message();
-    await dialog.accept();
-    return message;
-  });
-  await button('Export Video', page.getByRole('dialog', { name: 'Export settings' })).click();
-  assert.match(await exportWarning, /Video export cannot render the legacy HTML overlay/);
+  const legacyExport = page.getByRole('dialog', { name: 'Export settings' });
+  await button('Export Video', legacyExport).click();
+  await legacyExport.getByRole('alert').getByText(/Video export cannot render the legacy HTML overlay/).waitFor();
   await page.keyboard.press('Escape');
-  await menu('Edit', 'Undo');
+  await menu('File', 'Open project');
+  await button('Open Untitled project', history).first().click();
+  await history.waitFor({ state: 'hidden' });
 
   const second = await context.newPage();
   await second.goto(url);

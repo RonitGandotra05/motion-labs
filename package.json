@@ -12,7 +12,8 @@
     "test:media": "node tests/media.browser.mjs",
     "test:editor": "node tests/editor.browser.mjs",
     "test:webkit": "node tests/webkit.browser.mjs",
-    "test:formats": "node tests/formats.browser.mjs"
+    "test:formats": "node tests/formats.browser.mjs",
+    "test:projects": "node tests/projects.browser.mjs"
   },
   "dependencies": {
     "mediabunny": "1.26.0",

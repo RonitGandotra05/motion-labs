@@ -1,5 +1,5 @@
 import { ElementType } from '../types';
-import { getAssetById, saveAssets, withoutBlobUrls, type MediaAsset, type ProjectSnapshot } from './db';
+import { getAssets, withoutBlobUrls, type ProjectSnapshot } from './db';
 
 // Version 2 stores UTF-8 metadata followed by raw media, so large files never
 // have to be decoded into a base64 string or copied into a JS byte array.
@@ -16,20 +16,21 @@ interface AssetEntry {
 
 interface Manifest extends ProjectSnapshot {
   version: number;
+  name?: string;
   assets: AssetEntry[];
 }
 
-export async function saveProjectToFile(project: ProjectSnapshot, name = 'motion-labs-project'): Promise<void> {
-  const ids = [...new Set(project.elements.flatMap(clip => clip.assetId ? [clip.assetId] : []))];
-  const assets = await Promise.all(ids.map(async id => {
-    const asset = await getAssetById(id);
-    if (!asset) throw new Error('A timeline clip is missing its source media.');
-    return asset;
-  }));
+export async function saveProjectToFile(project: ProjectSnapshot, name: string, projectId: string): Promise<void> {
+  const assets = await getAssets(projectId);
+  const ids = new Set(assets.map(asset => asset.id));
+  if (project.elements.some(clip => clip.assetId && !ids.has(clip.assetId))) {
+    throw new Error('A timeline clip is missing its source media.');
+  }
   const metadata = new TextEncoder().encode(JSON.stringify({
     ...project,
     elements: withoutBlobUrls(project.elements),
     version: 2,
+    name,
     assets: assets.map(({ id, name, type, blob }) => ({ id, name, type, mimeType: blob.type, size: blob.size }))
   } satisfies Manifest));
   const length = new ArrayBuffer(4);
@@ -38,25 +39,14 @@ export async function saveProjectToFile(project: ProjectSnapshot, name = 'motion
   const url = URL.createObjectURL(file);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `${name}-${Date.now()}.motionlabs`;
+  link.download = `${name.replace(/[^\p{L}\p{N} ._-]/gu, '_')}-${Date.now()}.motionlabs`;
   document.body.appendChild(link);
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-async function sameMedia(a: Blob, b: Blob) {
-  if (a.type !== b.type || a.size !== b.size) return false;
-  const chunkSize = 1024 * 1024;
-  for (let from = 0; from < a.size; from += chunkSize) {
-    const [left, right] = await Promise.all([a, b].map(blob => blob.slice(from, from + chunkSize).arrayBuffer()));
-    const other = new Uint8Array(right);
-    if (new Uint8Array(left).some((byte, index) => byte !== other[index])) return false;
-  }
-  return true;
-}
-
-export async function loadProjectFromFile(file: File): Promise<ProjectSnapshot & { assets: MediaAsset[] }> {
+export async function loadProjectFromFile(file: File) {
   const header = new Uint8Array(await file.slice(0, MAGIC.length + 4).arrayBuffer());
   const binary = MAGIC.every((byte, index) => header[index] === byte);
   let offset = 0;
@@ -102,30 +92,21 @@ export async function loadProjectFromFile(file: File): Promise<ProjectSnapshot &
   })) {
     throw new Error('The project timeline or media references are invalid.');
   }
-  // Reuse source media when reopening a backup on the same browser. Compare
-  // bytes in bounded chunks so equal-length files with the same ID stay distinct.
   const idMap = new Map<string, string>();
-  const assets: MediaAsset[] = [];
-  const pending = [];
-  for (const [index, file] of files.entries()) {
-    const originalId = project.assets[index].id;
-    const existing = await getAssetById(originalId);
-    if (existing && existing.type === file.type && existing.name === file.name && await sameMedia(existing.blob, file.blob)) {
-      idMap.set(originalId, existing.id);
-      assets.push(existing);
-    } else {
-      const id = existing ? crypto.randomUUID() : originalId;
-      idMap.set(originalId, id);
-      pending.push({ ...file, id });
-    }
-  }
-  assets.push(...await saveAssets(pending));
+  const media = files.map((entry, index) => {
+    const id = crypto.randomUUID();
+    idMap.set(project.assets[index].id, id);
+    return { ...entry, id };
+  });
   return {
-    elements: withoutBlobUrls(project.elements).map(clip => clip.assetId ? { ...clip, assetId: idMap.get(clip.assetId) } : clip),
-    tracks: project.tracks,
-    markers: project.markers,
-    aspectRatio: project.aspectRatio,
-    assets
+    name: (typeof project.name === 'string' ? project.name.trim() : '') || file.name.replace(/\.motionlabs$/i, ''),
+    snapshot: {
+      elements: withoutBlobUrls(project.elements).map(clip => clip.assetId ? { ...clip, assetId: idMap.get(clip.assetId) } : clip),
+      tracks: project.tracks,
+      markers: project.markers,
+      aspectRatio: project.aspectRatio
+    } satisfies ProjectSnapshot,
+    files: media
   };
 }
 
