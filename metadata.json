@@ -1,6 +1,6 @@
 {
-  "name": "ReactFrame Pro",
-  "description": "A professional-grade in-browser video editor that allows users to layer dynamic React components onto video tracks using a familiar timeline interface. Features AI-generated component creation.",
+  "name": "Motion Labs",
+  "description": "An in-browser video editor for cutting and arranging footage, audio, images, and titles on a multitrack timeline.",
   "requestFramePermissions": [
     "microphone"
   ]

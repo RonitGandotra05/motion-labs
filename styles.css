@@ -22,7 +22,6 @@ body { margin: 0; font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Sego
 .pp-resize-handle { background: transparent; transition: background-color 150ms; }
 .pp-resize-handle:hover { background: rgb(var(--color-accent) / .3); }
 .pp-timecode { font-family: Menlo, Monaco, Consolas, monospace; font-size: 12px; color: var(--pp-accent); letter-spacing: .5px; }
-@keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
 .vu-meter-gradient { background: linear-gradient(to top, #4caf50 0%, #4caf50 60%, #ffeb3b 70%, #ff9800 85%, #f44336 95%); }
 .pp-track-header { border-bottom: 1px solid; border-right: 1px solid; }
 .pp-clip-video { background: linear-gradient(180deg, #5a8fc5, #3a6fa5); border: 1px solid #ffffff1a; }

@@ -265,8 +265,8 @@ const renderFrame = (
 };
 
 export const exportProjectVideo = async ({ elements, tracks = [], duration, aspectRatio, options, onProgress, signal }: ExportRenderRequest) => {
-  const unsupported = elements.find(el => el.type === ElementType.AI_GENERATED && tracks.find(track => track.id === el.trackId)?.isVisible !== false);
-  if (unsupported) throw new Error(`“${unsupported.name}” uses a custom HTML component that cannot be rendered to video yet. Remove it or replace it with an image before exporting.`);
+  const unsupported = elements.find(el => el.type === ElementType.LEGACY_HTML && tracks.find(track => track.id === el.trackId)?.isVisible !== false);
+  if (unsupported) throw new Error(`Video export cannot render the legacy HTML overlay “${unsupported.name}”. Remove it, hide its track, or replace it with an image before exporting.`);
   const mp4 = options.mimeType === 'video/mp4';
   const codec = mp4 ? 'avc' : options.mimeType?.includes('vp8') ? 'vp8' : 'vp9';
   const audioCodec = mp4 ? 'aac' : 'opus';

@@ -47,7 +47,7 @@ const TimelineTrack: React.FC<TimelineTrackProps> = ({
       case ElementType.AUDIO: return 'pp-clip-audio';
       case ElementType.TEXT: return 'pp-clip-text';
       case ElementType.IMAGE: return 'pp-clip-image';
-      case ElementType.AI_GENERATED: return 'pp-clip-text';
+      case ElementType.LEGACY_HTML: return 'pp-clip-text';
       case ElementType.ADJUSTMENT: return 'bg-gradient-to-b from-orange-400 to-orange-500 border border-white/10';
       default: return 'pp-clip-video';
     }

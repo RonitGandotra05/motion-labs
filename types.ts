@@ -5,7 +5,7 @@ export enum ElementType {
   TEXT = 'TEXT',
   SHAPE = 'SHAPE',
   IMAGE = 'IMAGE',
-  AI_GENERATED = 'AI_GENERATED',
+  LEGACY_HTML = 'AI_GENERATED', // Serialized by older projects
   ADJUSTMENT = 'ADJUSTMENT' // DaVinci-style adjustment layer
 }
 
@@ -76,7 +76,7 @@ export interface ElementProps {
   shadowX?: number;
   shadowY?: number;
 
-  // New properties for Custom AI Components
+  // Legacy HTML overlay data
   html?: string;
   customCss?: string;
 
@@ -190,11 +190,4 @@ export interface ProjectState {
   selectedElementIds: string[]; // Multi-selection (for grouping/moving)
   videoSrc: string | null; // Deprecated in favor of elements, but kept for compatibility if needed, though we will move to track-based video
   isExporting: boolean;
-}
-
-// AI Service Types
-export interface GeneratedComponentConfig {
-  type: ElementType;
-  props: ElementProps;
-  name: string;
 }

@@ -751,11 +751,11 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ element, onUpdate, on
                 )}
 
                 {/* Visual Styles for Text and Shapes */}
-                {(element.type === ElementType.TEXT || element.type === ElementType.SHAPE || element.type === ElementType.AI_GENERATED) && (
+                {(element.type === ElementType.TEXT || element.type === ElementType.SHAPE || element.type === ElementType.LEGACY_HTML) && (
                     <div className="space-y-4 pt-4 border-t border-gray-200 dark:border-gray-800">
                         <label className="text-xs text-gray-500 uppercase font-bold">Appearance</label>
 
-                        {(!element.props.isCaption && (element.type === ElementType.TEXT || element.type === ElementType.AI_GENERATED)) && (
+                        {(!element.props.isCaption && (element.type === ElementType.TEXT || element.type === ElementType.LEGACY_HTML)) && (
                             <div className="space-y-1">
                                 <span className="text-[10px] text-pp-text-dim">Content</span>
                                 <textarea

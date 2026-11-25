@@ -1,23 +1,20 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { TypeIcon, SquareIcon, UploadIcon, SparklesIcon, VideoIcon, MusicIcon, ImageIcon, PlusIcon, PlayIcon, LayersIcon, TrashIcon, MonitorIcon, CameraIcon } from '../ui/Icons';
+import { TypeIcon, SquareIcon, UploadIcon, VideoIcon, MusicIcon, ImageIcon, PlusIcon, PlayIcon, LayersIcon, TrashIcon, MonitorIcon, CameraIcon } from '../ui/Icons';
 import { ElementType } from '../../types';
-import { generateComponentConfig, generateImage, getStoredApiKey } from '../../services/geminiService';
 import { saveAsset, getAssets, deleteAsset, MediaAsset } from '../../utils/db';
 import { prepareMediaImport } from '../../utils/importMedia';
-import { ConfirmDialog, InputDialog } from '../ui/Modal';
+import { ConfirmDialog } from '../ui/Modal';
 
 interface AssetsPanelProps {
-  onAddElement: (type: ElementType, props?: any) => void;
+  onAddElement: (type: ElementType.TEXT | ElementType.SHAPE | ElementType.ADJUSTMENT) => void;
   onAddAsset: (id: string) => void;
   onPreviewAsset: (asset: MediaAsset) => void;
   onRemoveAsset: (id: string) => void;
   isAssetInUse: (id: string) => boolean;
   mediaVersion: number;
-  onOpenSettings?: () => void;
 }
 
-const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onPreviewAsset, onRemoveAsset, isAssetInUse, mediaVersion, onOpenSettings }) => {
-  const [activeTab, setActiveTab] = useState<'library' | 'image'>('library');
+const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onPreviewAsset, onRemoveAsset, isAssetInUse, mediaVersion }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const importInputRef = useRef<HTMLInputElement>(null);
   const [assetViewMode, setAssetViewMode] = useState<'sequence' | 'grid'>('sequence');
@@ -40,11 +37,6 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
   const videoPreviewRef = useRef<HTMLVideoElement>(null);
   const activePreviewStreamRef = useRef<MediaStream | null>(null);
   const [recordingTime, setRecordingTime] = useState(0);
-
-  // Generator State
-  const [prompt, setPrompt] = useState('');
-  const [imgPrompt, setImgPrompt] = useState('');
-  const [isGenerating, setIsGenerating] = useState(false);
 
   // Modal States
   const [deleteConfirm, setDeleteConfirm] = useState<{ isOpen: boolean; assetId: string | null }>({ isOpen: false, assetId: null });
@@ -550,77 +542,6 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
     }
   };
 
-  // -- Generators --
-  const handleComponentGenerate = async () => {
-    if (!prompt.trim()) return;
-    if (!getStoredApiKey()) {
-      setErrorModal({ isOpen: true, title: 'API Key Required', message: 'Please add your Gemini API key in Settings to use AI generation.' });
-      if (onOpenSettings) onOpenSettings();
-      return;
-    }
-    setIsGenerating(true);
-    const config = await generateComponentConfig(prompt);
-    if (config) {
-      onAddElement(ElementType.AI_GENERATED, { ...config.props, name: config.name || 'AI Component' });
-      setPrompt('');
-    } else {
-      showError('Generation failed', 'Gemini did not return a component. Check your API key and quota, then try again.');
-    }
-    setIsGenerating(false);
-  };
-
-  const handleImageGenerate = async () => {
-    if (!imgPrompt.trim()) return;
-    if (!getStoredApiKey()) {
-      setErrorModal({ isOpen: true, title: 'API Key Required', message: 'Please add your Gemini API key in Settings to use Image Generation.' });
-      if (onOpenSettings) onOpenSettings();
-      return;
-    }
-    setIsGenerating(true);
-    try {
-      const base64 = await generateImage(imgPrompt);
-      if (base64) {
-        // Convert base64 to blob for storage
-        const response = await fetch(base64);
-        const blob = await response.blob();
-
-        // Generate unique name based on prompt
-        const timestamp = Date.now();
-        const shortPrompt = imgPrompt.slice(0, 20).replace(/[^a-zA-Z0-9]/g, '_');
-        const imageName = `AI_${shortPrompt}_${timestamp}`;
-
-        // Save to library
-        const asset = await saveAsset(blob, ElementType.IMAGE, imageName);
-
-        // Refresh library to show new asset
-        await refreshLibrary();
-
-        // Also add to canvas
-        onAddAsset(asset.id);
-
-        // Clear prompt after success
-        setImgPrompt('');
-      } else {
-        showError('Generation failed', 'Gemini did not return an image. Try a different prompt.');
-      }
-    } catch (error: any) {
-      console.error('Image generation error:', error);
-
-      // Check for rate limit error
-      if (error?.message?.startsWith('RATE_LIMIT:')) {
-        const retryTime = error.message.split(':')[1] || '60';
-        setErrorModal({
-          isOpen: true,
-          title: 'API Rate Limit Reached',
-          message: `You've exceeded the Gemini API quota for image generation. The free tier may have limited or no access to this model.\n\n• Try again in ${retryTime} seconds\n• Consider upgrading your API plan at ai.google.dev\n• Or use the Import button to add your own images`
-        });
-      } else {
-        setErrorModal({ isOpen: true, title: 'Generation Failed', message: 'Failed to generate image. Please try again or check your API quota.' });
-      }
-    }
-    setIsGenerating(false);
-  };
-
   const [showRecordSection, setShowRecordSection] = useState(false);
 
   const filteredAssets = libraryAssets.filter(asset => asset.name.toLowerCase().includes(searchQuery.trim().toLowerCase()));
@@ -687,297 +608,222 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
         </div>
       )}
 
-      {/* Internal Tabs - Premiere Pro style */}
-      <div className="flex bg-pp-dark border-b border-black/30 w-full overflow-hidden flex-shrink-0">
-        <button
-          onClick={() => setActiveTab('library')}
-          className={`px-3 py-1 text-[11px] font-medium transition-colors ${activeTab === 'library' ? 'bg-pp-light text-white' : 'text-pp-text hover:text-white hover:bg-pp-medium'}`}
-          data-tip="Project Assets & Media"
-        >
-          Assets
-        </button>
-        <button
-          onClick={() => setActiveTab('image')}
-          className={`px-3 py-1 text-[11px] font-medium transition-colors ${activeTab === 'image' ? 'bg-pp-light text-white' : 'text-pp-text hover:text-white hover:bg-pp-medium'}`}
-          data-tip="AI Generators"
-        >
-          Generators
-        </button>
-      </div>
-
       {/* Main Content Area */}
       <div className="flex-1 w-full overflow-x-hidden overflow-y-auto custom-scrollbar flex flex-col">
-
-        {activeTab === 'library' && (
-          <div className="flex flex-col flex-1">
-
-            {/* ═══════════ SECTION 1: RESOURCE MANAGER ═══════════ */}
-            <div className="flex-1 flex flex-col">
-              {importNotice && <p className="px-3 py-1 text-[10px] text-pp-text-dim" role="status">{importNotice}</p>}
-              {/* Resource Manager Header Bar */}
-              <div className="asset-toolbar flex items-center justify-between px-3 py-[6px] bg-[var(--pp-bg-darkest)] border-b border-[var(--pp-border)] flex-shrink-0">
-                <span className="text-[10px] text-gray-400 uppercase font-bold tracking-wider">Media library</span>
-                <div className="flex items-center gap-2">
-                  <div className="flex items-center rounded border border-[var(--pp-border)] bg-[var(--pp-bg-darkest)] p-[1px]">
-                    <button
-                      type="button"
-                      className={`px-2 py-0.5 text-[10px] ${assetViewMode === 'sequence' ? 'bg-[var(--pp-bg-light)] text-white' : 'text-gray-500 hover:text-white'}`}
-                      onClick={() => setAssetViewMode('sequence')}
-                      aria-pressed={assetViewMode === 'sequence'} data-tip="List view"
-                    >
-                      List
-                    </button>
-                    <button
-                      type="button"
-                      className={`px-2 py-0.5 text-[10px] ${assetViewMode === 'grid' ? 'bg-[var(--pp-bg-light)] text-white' : 'text-gray-500 hover:text-white'}`}
-                      onClick={() => setAssetViewMode('grid')}
-                      aria-pressed={assetViewMode === 'grid'} data-tip="Grid view"
-                    >
-                      Grid
-                    </button>
-                  </div>
-                  <div className="flex items-center gap-1 text-[10px] text-gray-500">
-                    <button
-                      type="button"
-                      className="pp-icon-btn h-5 w-5"
-                      onClick={() => setAssetPreviewSize(size => Math.max(44, size - 12))}
-                      aria-label="Smaller thumbnails" disabled={assetPreviewSize <= 44} data-tip="Smaller thumbnails"
-                    >
-                      -
-                    </button>
-                    <button
-                      type="button"
-                      className="pp-icon-btn h-5 w-5"
-                      onClick={() => setAssetPreviewSize(size => Math.min(120, size + 12))}
-                      aria-label="Larger thumbnails" disabled={assetPreviewSize >= 120} data-tip="Larger thumbnails"
-                    >
-                      +
-                    </button>
-                  </div>
-                  <label className="asset-import cursor-pointer text-[#5b9bd5] hover:text-[#7cb8e8] text-[10px] flex items-center font-semibold" data-tip="Import media files">
-                    <PlusIcon className="w-3 h-3 mr-1" /> Import
-                    <input id="media-import" ref={importInputRef} type="file" aria-label="Import media files" className="sr-only" multiple onChange={handleFileUpload} />
-                  </label>
-                </div>
+        {/* ═══════════ SECTION 1: RESOURCE MANAGER ═══════════ */}
+        <div className="flex-1 flex flex-col">
+          {importNotice && <p className="px-3 py-1 text-[10px] text-pp-text-dim" role="status">{importNotice}</p>}
+          {/* Resource Manager Header Bar */}
+          <div className="asset-toolbar flex items-center justify-between px-3 py-[6px] bg-[var(--pp-bg-darkest)] border-b border-[var(--pp-border)] flex-shrink-0">
+            <span className="text-[10px] text-gray-400 uppercase font-bold tracking-wider">Media library</span>
+            <div className="flex items-center gap-2">
+              <div className="flex items-center rounded border border-[var(--pp-border)] bg-[var(--pp-bg-darkest)] p-[1px]">
+                <button
+                  type="button"
+                  className={`px-2 py-0.5 text-[10px] ${assetViewMode === 'sequence' ? 'bg-[var(--pp-bg-light)] text-white' : 'text-gray-500 hover:text-white'}`}
+                  onClick={() => setAssetViewMode('sequence')}
+                  aria-pressed={assetViewMode === 'sequence'} data-tip="List view"
+                >
+                  List
+                </button>
+                <button
+                  type="button"
+                  className={`px-2 py-0.5 text-[10px] ${assetViewMode === 'grid' ? 'bg-[var(--pp-bg-light)] text-white' : 'text-gray-500 hover:text-white'}`}
+                  onClick={() => setAssetViewMode('grid')}
+                  aria-pressed={assetViewMode === 'grid'} data-tip="Grid view"
+                >
+                  Grid
+                </button>
               </div>
-
-              {libraryAssets.length > 0 && (
-                <label className="asset-search">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
-                  <input aria-label="Search media" placeholder="Find your media…" value={searchQuery} onChange={event => setSearchQuery(event.target.value)} />
-                </label>
-              )}
-              {/* Media List / Drop Zone */}
-              <div
-                className="flex-1 min-h-[80px] flex flex-col"
-                onClick={event => {
-                  if (!(event.target as HTMLElement).closest('[data-media-asset], button, input, label')) importInputRef.current?.click();
-                }}
-                aria-label="Project media; click empty space to import files"
-                onDragOver={handleDragOver}
-                onDrop={handleDrop}
-              >
-                {importProgress && (
-                  <div className="text-center py-4 text-pp-text-dim text-[10px] px-4">
-                    <div className="inline-block w-4 h-4 border-2 border-pp-accent border-t-transparent rounded-full animate-spin mb-2" />
-                    <p className="text-blue-400 font-semibold">Importing {importProgress.current}/{importProgress.total}{importProgress.phase && ` · ${importProgress.phase}`} files...</p>
-                  </div>
-                )}
-                {libraryAssets.length === 0 && !importProgress && (
-                  <div className="asset-empty">
-                    <UploadIcon />
-                    <strong>Import media</strong>
-                    <p>Drop video, audio, or images here, or click to browse.</p>
-                    <button className="asset-import" onClick={() => importInputRef.current?.click()}>Choose files</button>
-                  </div>
-                )}
-                {libraryAssets.length > 0 && filteredAssets.length === 0 && <p className="p-4 text-center text-pp-text-dim text-xs">No media matches “{searchQuery}”.</p>}
-                <div className={assetViewMode === 'grid' ? 'grid grid-cols-2 gap-2 p-2' : ''}>
-                  {filteredAssets.map((asset, index) => (
-                    <div
-                      key={asset.id}
-                      data-media-asset
-                      draggable
-                      onDragStart={(e) => handleDragStart(e, asset)}
-                      className={
-                        assetViewMode === 'grid'
-                          ? `group relative overflow-hidden rounded border border-white/10 bg-[var(--pp-bg-darkest)] cursor-grab active:cursor-grabbing hover:border-[#5b9bd5]/70 hover:bg-[#252d38] transition`
-                          : `group flex items-center gap-3 px-3 py-2 ${index % 2 === 0 ? 'bg-[var(--pp-bg-dark)]' : 'bg-[var(--pp-bg-darkest)]'} hover:bg-[#2a3a4a] transition-colors cursor-grab active:cursor-grabbing border-l-[3px] ${asset.type === ElementType.VIDEO ? 'border-[#6b8aad]' : asset.type === ElementType.AUDIO ? 'border-[#4e9a4e]' : 'border-[#ad7b6b]'}`
-                      }
-                      onClick={() => onPreviewAsset(asset)}
-                      onDoubleClick={() => onAddAsset(asset.id)}
-                      data-tip={`Click to preview "${asset.name}" • Double-click to add to timeline`}
-                    >
-                      <div
-                        className="relative flex-shrink-0 overflow-hidden rounded border border-white/10 bg-black/30"
-                        style={{
-                          width: assetViewMode === 'grid' ? '100%' : `${assetPreviewSize}px`,
-                          height: assetViewMode === 'grid' ? `${Math.max(88, assetPreviewSize + 18)}px` : `${assetPreviewSize}px`
-                        }}
-                      >
-                        {renderAssetPreview(asset)}
-                        <div className="absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-black/70 to-transparent pointer-events-none" />
-                        <div className="absolute left-1.5 top-1.5 rounded bg-black/55 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-white/80">
-                          {asset.type === ElementType.VIDEO ? 'Video' : asset.type === ElementType.AUDIO ? 'Audio' : 'Image'}
-                        </div>
-                      </div>
-                      <div className={assetViewMode === 'grid' ? 'p-2' : 'flex-1 min-w-0 self-stretch py-1'}>
-                        <p className="text-[11px] text-gray-200 truncate">{asset.name}</p>
-                        <p className="mt-1 text-[9px] uppercase tracking-wide text-gray-500">
-                          {asset.type === ElementType.VIDEO ? 'Video' : asset.type}
-                        </p>
-                      </div>
-                      <div className={`asset-actions ${assetViewMode === 'grid' ? 'asset-grid-actions' : ''}`}>
-                        <button className="asset-add" aria-label={`Add ${asset.name} to timeline`} data-tip="Add to timeline" onClick={event => { event.stopPropagation(); onAddAsset(asset.id); }}><PlusIcon className="w-3.5 h-3.5" /></button>
-                        <button onClick={(e) => handleDeleteAsset(asset.id, e)} className="p-1 hover:text-red-400 rounded text-pp-text-dim" aria-label={`Delete ${asset.name} from project`} data-tip="Delete from project"><TrashIcon className="w-3 h-3" /></button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+              <div className="flex items-center gap-1 text-[10px] text-gray-500">
+                <button
+                  type="button"
+                  className="pp-icon-btn h-5 w-5"
+                  onClick={() => setAssetPreviewSize(size => Math.max(44, size - 12))}
+                  aria-label="Smaller thumbnails" disabled={assetPreviewSize <= 44} data-tip="Smaller thumbnails"
+                >
+                  -
+                </button>
+                <button
+                  type="button"
+                  className="pp-icon-btn h-5 w-5"
+                  onClick={() => setAssetPreviewSize(size => Math.min(120, size + 12))}
+                  aria-label="Larger thumbnails" disabled={assetPreviewSize >= 120} data-tip="Larger thumbnails"
+                >
+                  +
+                </button>
               </div>
+              <label className="asset-import cursor-pointer text-[#5b9bd5] hover:text-[#7cb8e8] text-[10px] flex items-center font-semibold" data-tip="Import media files">
+                <PlusIcon className="w-3 h-3 mr-1" /> Import
+                <input id="media-import" ref={importInputRef} type="file" aria-label="Import media files" className="sr-only" multiple onChange={handleFileUpload} />
+              </label>
             </div>
+          </div>
 
-            {/* ═══════════ SECTION 2: RECORD (Collapsible) ═══════════ */}
-            <div className="border-t border-[var(--pp-border)] flex-shrink-0">
+          {libraryAssets.length > 0 && (
+            <label className="asset-search">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
+              <input aria-label="Search media" placeholder="Find your media…" value={searchQuery} onChange={event => setSearchQuery(event.target.value)} />
+            </label>
+          )}
+          {/* Media List / Drop Zone */}
+          <div
+            className="flex-1 min-h-[80px] flex flex-col"
+            onClick={event => {
+              if (!(event.target as HTMLElement).closest('[data-media-asset], button, input, label')) importInputRef.current?.click();
+            }}
+            aria-label="Project media; click empty space to import files"
+            onDragOver={handleDragOver}
+            onDrop={handleDrop}
+          >
+            {importProgress && (
+              <div className="text-center py-4 text-pp-text-dim text-[10px] px-4">
+                <div className="inline-block w-4 h-4 border-2 border-pp-accent border-t-transparent rounded-full animate-spin mb-2" />
+                <p className="text-blue-400 font-semibold">Importing {importProgress.current}/{importProgress.total}{importProgress.phase && ` · ${importProgress.phase}`} files...</p>
+              </div>
+            )}
+            {libraryAssets.length === 0 && !importProgress && (
+              <div className="asset-empty">
+                <UploadIcon />
+                <strong>Import media</strong>
+                <p>Drop video, audio, or images here, or click to browse.</p>
+                <button className="asset-import" onClick={() => importInputRef.current?.click()}>Choose files</button>
+              </div>
+            )}
+            {libraryAssets.length > 0 && filteredAssets.length === 0 && <p className="p-4 text-center text-pp-text-dim text-xs">No media matches “{searchQuery}”.</p>}
+            <div className={assetViewMode === 'grid' ? 'grid grid-cols-2 gap-2 p-2' : ''}>
+              {filteredAssets.map((asset, index) => (
+                <div
+                  key={asset.id}
+                  data-media-asset
+                  draggable
+                  onDragStart={(e) => handleDragStart(e, asset)}
+                  className={
+                    assetViewMode === 'grid'
+                      ? `group relative overflow-hidden rounded border border-white/10 bg-[var(--pp-bg-darkest)] cursor-grab active:cursor-grabbing hover:border-[#5b9bd5]/70 hover:bg-[#252d38] transition`
+                      : `group flex items-center gap-3 px-3 py-2 ${index % 2 === 0 ? 'bg-[var(--pp-bg-dark)]' : 'bg-[var(--pp-bg-darkest)]'} hover:bg-[#2a3a4a] transition-colors cursor-grab active:cursor-grabbing border-l-[3px] ${asset.type === ElementType.VIDEO ? 'border-[#6b8aad]' : asset.type === ElementType.AUDIO ? 'border-[#4e9a4e]' : 'border-[#ad7b6b]'}`
+                  }
+                  onClick={() => onPreviewAsset(asset)}
+                  onDoubleClick={() => onAddAsset(asset.id)}
+                  data-tip={`Click to preview "${asset.name}" • Double-click to add to timeline`}
+                >
+                  <div
+                    className="relative flex-shrink-0 overflow-hidden rounded border border-white/10 bg-black/30"
+                    style={{
+                      width: assetViewMode === 'grid' ? '100%' : `${assetPreviewSize}px`,
+                      height: assetViewMode === 'grid' ? `${Math.max(88, assetPreviewSize + 18)}px` : `${assetPreviewSize}px`
+                    }}
+                  >
+                    {renderAssetPreview(asset)}
+                    <div className="absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-black/70 to-transparent pointer-events-none" />
+                    <div className="absolute left-1.5 top-1.5 rounded bg-black/55 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-white/80">
+                      {asset.type === ElementType.VIDEO ? 'Video' : asset.type === ElementType.AUDIO ? 'Audio' : 'Image'}
+                    </div>
+                  </div>
+                  <div className={assetViewMode === 'grid' ? 'p-2' : 'flex-1 min-w-0 self-stretch py-1'}>
+                    <p className="text-[11px] text-gray-200 truncate">{asset.name}</p>
+                    <p className="mt-1 text-[9px] uppercase tracking-wide text-gray-500">
+                      {asset.type === ElementType.VIDEO ? 'Video' : asset.type}
+                    </p>
+                  </div>
+                  <div className={`asset-actions ${assetViewMode === 'grid' ? 'asset-grid-actions' : ''}`}>
+                    <button className="asset-add" aria-label={`Add ${asset.name} to timeline`} data-tip="Add to timeline" onClick={event => { event.stopPropagation(); onAddAsset(asset.id); }}><PlusIcon className="w-3.5 h-3.5" /></button>
+                    <button onClick={(e) => handleDeleteAsset(asset.id, e)} className="p-1 hover:text-red-400 rounded text-pp-text-dim" aria-label={`Delete ${asset.name} from project`} data-tip="Delete from project"><TrashIcon className="w-3 h-3" /></button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* ═══════════ SECTION 2: RECORD (Collapsible) ═══════════ */}
+        <div className="border-t border-[var(--pp-border)] flex-shrink-0">
+          <button
+            onClick={() => setShowRecordSection(!showRecordSection)}
+            className="flex items-center justify-between w-full px-3 py-[6px] bg-[var(--pp-bg-darkest)] hover:bg-[#252525] transition-colors text-left"
+            data-tip="Toggle Record section"
+          >
+            <span className="text-[10px] text-gray-400 uppercase font-bold tracking-wider">Record</span>
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"
+              className={`text-gray-500 transition-transform ${showRecordSection ? 'rotate-180' : ''}`}>
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </button>
+
+          {showRecordSection && (
+            <div className="grid grid-cols-4 gap-[2px] p-2 bg-[var(--pp-bg-darkest)]">
               <button
-                onClick={() => setShowRecordSection(!showRecordSection)}
-                className="flex items-center justify-between w-full px-3 py-[6px] bg-[var(--pp-bg-darkest)] hover:bg-[#252525] transition-colors text-left"
-                data-tip="Toggle Record section"
+                onClick={() => startRecording(ElementType.VIDEO, 'camera')}
+                className="flex flex-col items-center justify-center py-2 bg-[var(--pp-bg-medium)] rounded hover:bg-[#2d2020] group transition"
+                data-tip="Record video from Camera"
               >
-                <span className="text-[10px] text-gray-400 uppercase font-bold tracking-wider">Record</span>
-                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"
-                  className={`text-gray-500 transition-transform ${showRecordSection ? 'rotate-180' : ''}`}>
-                  <polyline points="6 9 12 15 18 9" />
-                </svg>
+                <div className="w-7 h-7 rounded-full bg-red-900/50 flex items-center justify-center mb-1 group-hover:scale-110 transition">
+                  <CameraIcon className="w-3.5 h-3.5 text-red-400" />
+                </div>
+                <span className="text-[9px] font-medium text-gray-400">Camera</span>
               </button>
-
-              {showRecordSection && (
-                <div className="grid grid-cols-4 gap-[2px] p-2 bg-[var(--pp-bg-darkest)]">
-                  <button
-                    onClick={() => startRecording(ElementType.VIDEO, 'camera')}
-                    className="flex flex-col items-center justify-center py-2 bg-[var(--pp-bg-medium)] rounded hover:bg-[#2d2020] group transition"
-                    data-tip="Record video from Camera"
-                  >
-                    <div className="w-7 h-7 rounded-full bg-red-900/50 flex items-center justify-center mb-1 group-hover:scale-110 transition">
-                      <CameraIcon className="w-3.5 h-3.5 text-red-400" />
-                    </div>
-                    <span className="text-[9px] font-medium text-gray-400">Camera</span>
-                  </button>
-                  <button
-                    onClick={() => startRecording(ElementType.VIDEO, 'screen')}
-                    className="flex flex-col items-center justify-center py-2 bg-[var(--pp-bg-medium)] rounded hover:bg-[#202028] group transition"
-                    data-tip="Record Screen"
-                  >
-                    <div className="w-7 h-7 rounded-full bg-purple-900/50 flex items-center justify-center mb-1 group-hover:scale-110 transition">
-                      <MonitorIcon className="w-3.5 h-3.5 text-purple-400" />
-                    </div>
-                    <span className="text-[9px] font-medium text-gray-400">Screen</span>
-                  </button>
-                  <button
-                    onClick={() => startRecording(ElementType.AUDIO, 'camera')}
-                    className="flex flex-col items-center justify-center py-2 bg-[var(--pp-bg-medium)] rounded hover:bg-[#20202d] group transition"
-                    data-tip="Record Audio"
-                  >
-                    <div className="w-7 h-7 rounded-full bg-blue-900/50 flex items-center justify-center mb-1 group-hover:scale-110 transition">
-                      <MusicIcon className="w-3.5 h-3.5 text-blue-400" />
-                    </div>
-                    <span className="text-[9px] font-medium text-gray-400">Audio</span>
-                  </button>
-                  <button
-                    onClick={startPhotoCapture}
-                    className="flex flex-col items-center justify-center py-2 bg-[var(--pp-bg-medium)] rounded hover:bg-[#202d20] group transition"
-                    data-tip="Capture Photo"
-                  >
-                    <div className="w-7 h-7 rounded-full bg-emerald-900/50 flex items-center justify-center mb-1 group-hover:scale-110 transition">
-                      <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
-                    </div>
-                    <span className="text-[9px] font-medium text-gray-400">Photo</span>
-                  </button>
+              <button
+                onClick={() => startRecording(ElementType.VIDEO, 'screen')}
+                className="flex flex-col items-center justify-center py-2 bg-[var(--pp-bg-medium)] rounded hover:bg-[#202028] group transition"
+                data-tip="Record Screen"
+              >
+                <div className="w-7 h-7 rounded-full bg-purple-900/50 flex items-center justify-center mb-1 group-hover:scale-110 transition">
+                  <MonitorIcon className="w-3.5 h-3.5 text-purple-400" />
                 </div>
-              )}
-            </div>
-
-            {/* ═══════════ SECTION 3: UI COMPONENTS (Collapsible) ═══════════ */}
-            <div className="border-t border-[var(--pp-border)] flex-shrink-0">
-              <details className="group">
-                <summary className="flex items-center justify-between w-full px-3 py-[6px] bg-[var(--pp-bg-darkest)] hover:bg-[#252525] transition-colors cursor-pointer list-none" data-tip="Toggle UI Components section">
-                  <span className="text-[10px] text-gray-400 uppercase font-bold tracking-wider">UI Components</span>
-                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"
-                    className="text-gray-500 transition-transform group-open:rotate-180">
-                    <polyline points="6 9 12 15 18 9" />
-                  </svg>
-                </summary>
-                <div className="p-2 bg-[var(--pp-bg-darkest)] space-y-2">
-                  <div className="grid grid-cols-3 gap-[2px]">
-                    <button onClick={() => onAddElement(ElementType.TEXT)} className="flex flex-col items-center py-2 bg-[var(--pp-bg-medium)] rounded hover:bg-[#2a2a3a] transition" data-tip="Add Text element">
-                      <TypeIcon className="w-4 h-4 mb-0.5 text-blue-400" />
-                      <span className="text-[9px] text-gray-400">Text</span>
-                    </button>
-                    <button onClick={() => onAddElement(ElementType.SHAPE)} className="flex flex-col items-center py-2 bg-[var(--pp-bg-medium)] rounded hover:bg-[#2a3a2a] transition" data-tip="Add Shape element">
-                      <SquareIcon className="w-4 h-4 mb-0.5 text-green-400" />
-                      <span className="text-[9px] text-gray-400">Shape</span>
-                    </button>
-                    <button onClick={() => onAddElement(ElementType.ADJUSTMENT)} className="flex flex-col items-center py-2 bg-[var(--pp-bg-medium)] rounded hover:bg-[#3a2a2a] transition" data-tip="Add Adjustment Layer">
-                      <LayersIcon className="w-4 h-4 mb-0.5 text-orange-400" />
-                      <span className="text-[9px] text-gray-400">Adjust</span>
-                    </button>
-                  </div>
-                  <div className="bg-[var(--pp-bg-medium)] p-2 rounded">
-                    <h4 className="text-[9px] font-bold text-gray-500 mb-1 uppercase">AI Component</h4>
-                    <div className="flex gap-1">
-                      <input className="flex-1 bg-[var(--pp-bg-darkest)] border border-[var(--pp-border)] rounded px-2 py-1 text-[10px] text-white focus:outline-none focus:border-pp-border-light"
-                        placeholder="e.g. Ringing Bell" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
-                      <button onClick={handleComponentGenerate} disabled={isGenerating} className="bg-pp-accent hover:bg-pp-accent-hover text-[10px] px-2 py-1 rounded text-[var(--pp-on-accent)] disabled:opacity-50 transition-colors whitespace-nowrap" data-tip="Generate AI Component">
-                        {isGenerating ? '...' : 'Go'}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </details>
-            </div>
-
-          </div>
-        )}
-
-        {activeTab === 'image' && (
-          <div className="p-3 space-y-4">
-            <div className="bg-pp-medium p-4 rounded border border-pp-border transition-colors">
-              <h3 className="text-[11px] text-pp-text-bright font-bold mb-3 flex items-center"><SparklesIcon className="w-3.5 h-3.5 mr-1.5" /> AI Image Generation</h3>
-              <textarea
-                className="w-full bg-pp-darkest border border-pp-border rounded p-2 text-[11px] text-white mb-3 focus:outline-none focus:border-pp-border-light resize-none placeholder-gray-600"
-                rows={3} placeholder="A cyberpunk dog eating noodles..."
-                value={imgPrompt} onChange={(e) => setImgPrompt(e.target.value)}
-                disabled={isGenerating}
-              />
-              <button onClick={handleImageGenerate} disabled={isGenerating || !imgPrompt.trim()} className="w-full py-2 bg-pp-accent hover:bg-pp-accent-hover rounded text-[11px] font-bold text-[var(--pp-on-accent)] transition disabled:opacity-50 flex items-center justify-center" data-tip="Generate image using AI">
-                {isGenerating ? (
-                  <>
-                    <svg className="animate-spin -ml-1 mr-2 h-3.5 w-3.5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                    </svg>
-                    Generating...
-                  </>
-                ) : 'Generate Image'}
+                <span className="text-[9px] font-medium text-gray-400">Screen</span>
               </button>
-
-              {/* Loading indicator */}
-              {isGenerating && (
-                <div className="mt-3 space-y-2">
-                  <div className="flex items-center justify-center text-[10px] text-indigo-400">
-                    <SparklesIcon className="w-3 h-3 mr-1 animate-pulse" />
-                    Creating your image with AI...
-                  </div>
-                  <div className="w-full h-1 bg-[#1a1a2e] rounded-full overflow-hidden">
-                    <div className="h-full bg-gradient-to-r from-indigo-500 via-purple-500 to-indigo-500 rounded-full animate-[shimmer_1.5s_ease-in-out_infinite]" style={{ width: '100%', backgroundSize: '200% 100%' }}></div>
-                  </div>
-                  <p className="text-[9px] text-center text-gray-500">Image will be saved to your library</p>
+              <button
+                onClick={() => startRecording(ElementType.AUDIO, 'camera')}
+                className="flex flex-col items-center justify-center py-2 bg-[var(--pp-bg-medium)] rounded hover:bg-[#20202d] group transition"
+                data-tip="Record Audio"
+              >
+                <div className="w-7 h-7 rounded-full bg-blue-900/50 flex items-center justify-center mb-1 group-hover:scale-110 transition">
+                  <MusicIcon className="w-3.5 h-3.5 text-blue-400" />
                 </div>
-              )}
+                <span className="text-[9px] font-medium text-gray-400">Audio</span>
+              </button>
+              <button
+                onClick={startPhotoCapture}
+                className="flex flex-col items-center justify-center py-2 bg-[var(--pp-bg-medium)] rounded hover:bg-[#202d20] group transition"
+                data-tip="Capture Photo"
+              >
+                <div className="w-7 h-7 rounded-full bg-emerald-900/50 flex items-center justify-center mb-1 group-hover:scale-110 transition">
+                  <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
+                </div>
+                <span className="text-[9px] font-medium text-gray-400">Photo</span>
+              </button>
             </div>
-          </div>
-        )}
+          )}
+        </div>
 
+        {/* ═══════════ SECTION 3: TITLES & LAYERS (Collapsible) ═══════════ */}
+        <div className="border-t border-[var(--pp-border)] flex-shrink-0">
+          <details className="group">
+            <summary className="flex items-center justify-between w-full px-3 py-[6px] bg-[var(--pp-bg-darkest)] hover:bg-[#252525] transition-colors cursor-pointer list-none" data-tip="Toggle titles and layers">
+              <span className="text-[10px] text-gray-400 uppercase font-bold tracking-wider">Titles &amp; layers</span>
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"
+                className="text-gray-500 transition-transform group-open:rotate-180">
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </summary>
+            <div className="p-2 bg-[var(--pp-bg-darkest)] space-y-2">
+              <div className="grid grid-cols-3 gap-[2px]">
+                <button onClick={() => onAddElement(ElementType.TEXT)} className="flex flex-col items-center py-2 bg-[var(--pp-bg-medium)] rounded hover:bg-[#2a2a3a] transition" data-tip="Add Text element">
+                  <TypeIcon className="w-4 h-4 mb-0.5 text-blue-400" />
+                  <span className="text-[9px] text-gray-400">Text</span>
+                </button>
+                <button onClick={() => onAddElement(ElementType.SHAPE)} className="flex flex-col items-center py-2 bg-[var(--pp-bg-medium)] rounded hover:bg-[#2a3a2a] transition" data-tip="Add Shape element">
+                  <SquareIcon className="w-4 h-4 mb-0.5 text-green-400" />
+                  <span className="text-[9px] text-gray-400">Shape</span>
+                </button>
+                <button onClick={() => onAddElement(ElementType.ADJUSTMENT)} className="flex flex-col items-center py-2 bg-[var(--pp-bg-medium)] rounded hover:bg-[#3a2a2a] transition" data-tip="Add Adjustment Layer">
+                  <LayersIcon className="w-4 h-4 mb-0.5 text-orange-400" />
+                  <span className="text-[9px] text-gray-400">Adjust</span>
+                </button>
+              </div>
+            </div>
+          </details>
+        </div>
       </div>
 
       {/* Delete Confirmation Modal */}

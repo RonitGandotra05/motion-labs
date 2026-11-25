@@ -58,7 +58,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
             el.type === ElementType.IMAGE ||
             el.type === ElementType.TEXT ||
             el.type === ElementType.SHAPE ||
-            el.type === ElementType.AI_GENERATED ||
+            el.type === ElementType.LEGACY_HTML ||
             el.type === ElementType.ADJUSTMENT
         );
     }, [elements]);

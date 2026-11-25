@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo, useLayoutEffect } from 'react';
 import { LayersIcon, PlusIcon, ScissorsIcon, TrashIcon, VideoIcon, FolderOpenIcon } from './components/ui/Icons';
 import AssetsPanel from './components/panels/AssetsPanel';
-import SettingsPanel from './components/panels/SettingsPanel';
 import PropertiesPanel from './components/panels/PropertiesPanel';
 import CaptionsPanel from './components/panels/CaptionsPanel';
 import { type CaptionCue } from './utils/captions';
@@ -57,7 +56,6 @@ function App() {
     const saved = localStorage.getItem('theme');
     return saved ? saved === 'dark' : true; // Default to dark mode
   });
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isRestoring, setIsRestoring] = useState(true);
   const [storageStatus, setStorageStatus] = useState<'saving' | 'saved' | 'error'>('saved');
   const [storageError, setStorageError] = useState('');
@@ -824,7 +822,7 @@ function App() {
     return null;
   };
 
-  const handleAddElement = async (type: ElementType, customProps?: any, overrideTrackId?: number, overrideStartTime?: number, placement?: SourcePlacement) => {
+  const handleAddElement = async (type: Exclude<ElementType, ElementType.LEGACY_HTML>, customProps?: any, overrideTrackId?: number, overrideStartTime?: number, placement?: SourcePlacement) => {
     const id = crypto.randomUUID();
     const startTime = Math.max(0, overrideStartTime ?? latestProject.current.currentTime);
 
@@ -844,11 +842,6 @@ function App() {
         name = "Rectangle";
         defaultProps = { backgroundColor: "#ef4444", borderRadius: 4, opacity: 1 };
         height = 20;
-        break;
-      case ElementType.AI_GENERATED:
-        name = customProps?.name || "AI Component";
-        defaultProps = { ...customProps };
-        width = 30; height = 30; // Default size for AI components
         break;
       case ElementType.VIDEO:
         name = customProps?.name || "Video Clip";
@@ -1013,7 +1006,7 @@ function App() {
     pending.set(assetId, (pending.get(assetId) ?? 0) + 1);
     try {
       const asset = await getAssetById(assetId);
-      if (!asset) throw new Error('This media is no longer in the project library.');
+      if (!asset || asset.type === ElementType.LEGACY_HTML) throw new Error('This media is no longer in the project library.');
       const src = getAssetUrl(asset);
       const metadata = await getAssetMetadata(asset);
       if (generation !== timelineGeneration.current) return false;
@@ -1570,8 +1563,7 @@ function App() {
     onPreviewAsset: handlePreviewAsset,
     onRemoveAsset: handleRemovedAsset,
     isAssetInUse: assetInUse,
-    mediaVersion,
-    onOpenSettings: () => setIsSettingsOpen(true)
+    mediaVersion
   };
 
   const selectedElement = project.elements.find(el => el.id === project.selectedElementId) || null;
@@ -1746,7 +1738,6 @@ function App() {
         onLoad={handleLoadProject}
         onExport={() => handleExport()}
         onExportAudio={handleExportAudio}
-        onOpenSettings={() => setIsSettingsOpen(true)}
         onToggleTheme={toggleTheme}
         isDarkMode={isDarkMode}
         activeWorkspace={workspaceMode}
@@ -1794,7 +1785,7 @@ function App() {
             <div id="compact-panel" role="tabpanel" aria-label="Media" className="compact-panel flex-1 overflow-hidden bg-pp-dark">
               <AssetsPanel
                 {...assetPanelProps}
-                onAddElement={(type, props) => { void handleAddElement(type, props); setActiveMobileTab('timeline'); }}
+                onAddElement={type => { void handleAddElement(type); setActiveMobileTab('timeline'); }}
                 onAddAsset={async id => { if (await handleAddAssetToTrack(id)) setActiveMobileTab('timeline'); }}
               />
             </div>
@@ -1914,7 +1905,6 @@ function App() {
         isOpen={showKeyboardShortcuts}
         onClose={() => setShowKeyboardShortcuts(false)}
       />
-      <SettingsPanel isOpen={isSettingsOpen} onClose={() => setIsSettingsOpen(false)} />
       <ExportModal
         isOpen={isExportModalOpen}
         onClose={() => {

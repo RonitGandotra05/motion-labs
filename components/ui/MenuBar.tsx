@@ -19,7 +19,6 @@ interface MenuBarProps {
     onLoad: () => void;
     onExport: () => void;
     onExportAudio: () => void;
-    onOpenSettings: () => void;
     onToggleTheme: () => void;
     isDarkMode: boolean;
     activeWorkspace: WorkspaceMode;
@@ -28,7 +27,7 @@ interface MenuBarProps {
 
 const MenuBar: React.FC<MenuBarProps> = ({
     onNew, onSave, onLoad, onExport, onExportAudio,
-    onOpenSettings, onToggleTheme, isDarkMode, activeWorkspace, onWorkspaceChange, commandMenus
+    onToggleTheme, isDarkMode, activeWorkspace, onWorkspaceChange, commandMenus
 }) => {
     const [activeMenu, setActiveMenu] = useState<string | null>(null);
     const [menuInMore, setMenuInMore] = useState(false);
@@ -73,8 +72,7 @@ const MenuBar: React.FC<MenuBarProps> = ({
         ...commandMenus,
         More: [
             ...['File', ...Object.keys(commandMenus)].map(name => ({ label: `${name} commands`, action: () => setActiveMenu(name) })),
-            { label: isDarkMode ? 'Switch to light theme' : 'Switch to dark theme', action: onToggleTheme },
-            { label: 'Settings & AI key', action: onOpenSettings }
+            { label: isDarkMode ? 'Switch to light theme' : 'Switch to dark theme', action: onToggleTheme }
         ]
     };
     const menu = (name: string, label: string = name) => (
@@ -124,7 +122,6 @@ const MenuBar: React.FC<MenuBarProps> = ({
             <div className="header-toolbar">
                 <nav className="header-menus" aria-label="Project actions">
                     {menu('File')}{Object.keys(commandMenus).map(name => <React.Fragment key={name}>{menu(name)}</React.Fragment>)}
-                    <button type="button" className="header-menu-trigger" onClick={onOpenSettings}>Settings</button>
                 </nav>
             </div>
         </header>

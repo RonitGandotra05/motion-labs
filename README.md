@@ -68,7 +68,6 @@ These are Premiere-style workflows implemented in this browser editor; they do n
 | **Titles & layers** | Add text, shapes, adjustment layers, and transitions. Customize selected elements in Properties. |
 | **Capture** | Record a camera, microphone, or screen, or capture a photo when your browser and device support it. |
 | **Export** | Choose resolution presets from 720p to 4K, set a frame rate, and export video or audio using supported browser formats. |
-| **AI tools** | Generate components or images with your own Gemini API key. Ordinary editing works without a key. |
 | **Your workspace** | Resize desktop panels, use a compact layout below 960px, and switch between dark and light themes. |
 
 **Need a shortcut?** Open **Edit → Keyboard shortcuts** on desktop or **••• → Keyboard shortcuts** on mobile. Undo and redo are also available from those menus.
@@ -99,11 +98,7 @@ npm run preview     # Preview the production build
 
 Browser suites require FFmpeg and FFprobe on PATH and the corresponding Playwright browsers. Set `TEST_LONG_EXPORT=1` for a full 13-minute 720p encode.
 
-Styles are compiled locally with Tailwind and PostCSS, so the editor does not depend on a runtime styling CDN. The AI SDK loads when a generation tool is used.
-
-### Optional AI setup
-
-Open **Settings** or **••• → Settings & AI key**, enter your Gemini API key, and save it. The key is stored in your browser's local storage; generation requests go directly to Gemini. No key is needed to import, edit, save, or export your own media.
+Styles are compiled locally with Tailwind and PostCSS, so the editor does not depend on a runtime styling CDN.
 
 ### Deploy
 
@@ -117,11 +112,10 @@ Built with **React 19**, **TypeScript**, **Vite**, and **Tailwind CSS**, using b
 App.tsx                 Editor state, responsive workspace, editing actions
 styles.css              Shared palette, panel styles, responsive layout
 components/
-  panels/               Media, properties, color, source, audio, settings
+  panels/               Media, properties, color, source, audio, captions
   preview/              Program monitor and interactive canvas
   timeline/             Tracks, clips, ruler, waveforms, editing controls
   ui/                   Header, transport, tools, dialogs, export settings
-services/               Optional Gemini generation tools
 utils/                  Project files, storage, history, export pipelines
 public/                 Studio icon
 docs/                   README artwork and workspace screenshots
@@ -132,7 +126,7 @@ docs/                   README artwork and workspace screenshots
 - **Format support varies.** An extension being accepted does not guarantee that a browser can decode it. Use media your browser supports; recording and video export depend on its media APIs and codecs.
 - **Capture needs permission.** Camera, microphone, and screen recording require browser permission and a secure context such as HTTPS or localhost. Screen capture is usually a desktop workflow.
 - **Local work stays in this browser.** Clearing site data removes the local media library and saved editing state. A downloaded project file is your portable backup.
-- **AI is optional.** Generation needs a valid key, network access, and an available model. Standard editing does not need Gemini.
+- **Older project files.** Saved HTML overlays still open in the Program Monitor. Remove an overlay, hide its track, or replace it with an image for video export. Saved images work as regular media.
 
 ---
 

@@ -76,6 +76,13 @@ const drag = async (locator, dx, dy = 0, modifier) => {
 try {
   await page.goto(url);
   await button('File menu').waitFor();
+  await page.evaluate(() => localStorage.setItem('gemini_api_key', 'retired-test-key'));
+  await page.reload();
+  await button('File menu').waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem('gemini_api_key')), null);
+  assert.equal(await button('Settings').count(), 0);
+  assert.equal(await button('Generators').count(), 0);
+  assert.equal(await page.locator('[data-tip="Generate AI Component"]').count(), 0);
   assert.ok(await button('Play', program).isDisabled());
   const workspace = page.getByRole('navigation', { name: 'Workspace' });
   const sourceDock = page.getByRole('region', { name: 'Source Monitor', exact: true });
@@ -108,14 +115,6 @@ try {
   await button('Switch to light theme').click();
   assert.equal(await page.locator('html').evaluate(el => el.classList.contains('dark')), false);
   await button('Switch to dark theme').click();
-  await button('Settings').click();
-  const settings = page.getByRole('dialog', { name: 'Settings' });
-  await settings.getByLabel('Gemini API Key').fill('local-test-key');
-  await settings.getByRole('button', { name: 'Save', exact: true }).click();
-  assert.equal(await page.evaluate(() => localStorage.getItem('gemini_api_key')), 'local-test-key');
-  await settings.getByRole('button', { name: 'Clear Key', exact: true }).click();
-  assert.equal(await page.evaluate(() => localStorage.getItem('gemini_api_key')), null);
-  await page.keyboard.press('Escape');
   await page.locator('#media-import').setInputFiles([source, silent, broken]);
   await page.getByText('Could not import media', { exact: true }).waitFor();
   await button('OK').click();
@@ -336,7 +335,14 @@ try {
 
   const legacy = {
     version: 1, name: 'Legacy backup', tracks: project.tracks, markers: project.markers,
-    elements: project.elements.map(clip => ({ ...clip, assetId: 'legacy-source' })),
+    elements: [
+      ...project.elements.map(clip => ({ ...clip, assetId: 'legacy-source' })),
+      {
+        id: 'legacy-html', trackId: project.elements.find(clip => clip.type === 'VIDEO').trackId,
+        type: 'AI_GENERATED', name: 'Legacy HTML overlay', startTime: 0, duration: 10,
+        x: 30, y: 30, width: 30, height: 30, props: { html: '<p>Saved overlay content</p>' }
+      }
+    ],
     assets: [{ id: 'legacy-source', name: 'legacy.mp4', type: 'VIDEO', mimeType: 'video/mp4',
       data: 'data:video/mp4;base64,' + (await readFile(source)).toString('base64') }]
   };
@@ -345,7 +351,19 @@ try {
   await menu('File', 'Open project');
   await (await legacyChooser).setFiles({ name: 'legacy.motionlabs', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(legacy)) });
   await page.getByText('legacy.mp4', { exact: true }).waitFor();
-  assert.equal((await saved()).elements.length, 4);
+  assert.equal((await saved()).elements.length, 5);
+  const legacyOverlay = page.locator('iframe[title="Legacy HTML overlay"]');
+  assert.equal(await legacyOverlay.getAttribute('sandbox'), '');
+  await legacyOverlay.contentFrame().getByText('Saved overlay content', { exact: true }).waitFor();
+  await button('Export').click();
+  const exportWarning = page.waitForEvent('dialog').then(async dialog => {
+    const message = dialog.message();
+    await dialog.accept();
+    return message;
+  });
+  await button('Export Video', page.getByRole('dialog', { name: 'Export settings' })).click();
+  assert.match(await exportWarning, /Video export cannot render the legacy HTML overlay/);
+  await page.keyboard.press('Escape');
   await menu('Edit', 'Undo');
 
   const second = await context.newPage();
@@ -405,11 +423,23 @@ try {
   await page.getByRole('button', { name: /Edited caption/ }).waitFor();
   assert.equal((await saved()).tracks.filter(track => track.type === 'caption').length, 1);
 
+  await menu('Window', 'Project');
+  const assets = page.locator('.assets-panel');
+  await assets.locator('summary', { hasText: 'Titles & layers' }).click();
+  for (const [name, type] of [['Text', 'TEXT'], ['Shape', 'SHAPE'], ['Adjust', 'ADJUSTMENT']]) {
+    const previousCount = (await saved()).elements.filter(clip => clip.type === type).length;
+    await button(name, assets).click();
+    assert.equal((await saved()).elements.filter(clip => clip.type === type).length, previousCount + 1);
+  }
+
   await page.setViewportSize({ width: 1024, height: 720 });
   for (const panel of [sourceDock, programDock, inspector, editTimeline]) assert.ok(await panel.isVisible());
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 1024);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('tab', { name: 'Timeline' }).waitFor();
+  await button('More actions').click();
+  assert.equal(await page.getByRole('menuitem', { name: /Settings & AI key/ }).count(), 0);
+  await page.keyboard.press('Escape');
   await page.getByRole('tab', { name: 'Media' }).click();
   await page.getByText('clip.mp4', { exact: true }).first().click();
   await page.getByRole('dialog', { name: 'Source monitor', exact: true }).waitFor();
@@ -419,7 +449,7 @@ try {
   await button('Add text').click();
   assert.ok((await saved()).elements.some(clip => clip.type === 'TEXT'));
   assert.deepEqual(errors, []);
-  console.log('Editor workflow passed: import validation, source controls, source ranges, insert/overwrite, match frame, lift/extract, captions, linked Razor, undo/redo, drag trim, track controls, actual audio meters, effects, color, markers, MP4 download, binary and legacy backups, refresh, two-tab safety, simulated camera and photo, and mobile.');
+  console.log('Editor workflow passed: legacy generator removal, manual titles and layers, import validation, source ranges, insert/overwrite, match frame, lift/extract, captions, linked Razor, undo/redo, drag trim, track controls, audio meters, effects, color, markers, MP4 download, binary and legacy backups, refresh, two-tab safety, simulated camera and photo, and mobile.');
 } finally {
   await browser.close();
   await server.close();

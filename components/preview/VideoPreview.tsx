@@ -642,7 +642,7 @@ const VideoPreview = ({
         {el.type === ElementType.ADJUSTMENT && (
           <div className="absolute inset-0" style={{ backdropFilter: visualFilter(el.props), opacity: el.props.opacity ?? 1 }} />
         )}
-        {el.type === ElementType.AI_GENERATED && (
+        {el.type === ElementType.LEGACY_HTML && (
           <iframe title={el.name} sandbox="" className="h-full w-full border-0 pointer-events-none"
             srcDoc={`<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"><style>html,body,.root{margin:0;height:100%}${el.props.customCss ?? ''}</style><div class="root">${el.props.html ?? ''}</div>`} />
         )}

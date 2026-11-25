@@ -3,6 +3,12 @@ import ReactDOM from 'react-dom/client';
 import App from './App';
 import './styles.css';
 
+try {
+  localStorage.removeItem('gemini_api_key');
+} catch {
+  // The editor also runs when browser storage is blocked.
+}
+
 const rootElement = document.getElementById('root');
 if (!rootElement) {
   throw new Error("Could not find root element to mount to");
