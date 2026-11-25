@@ -342,7 +342,7 @@ const Timeline: React.FC<TimelineProps> = ({
   };
 
   // Generate V/A track labels
-  const getTrackLabel = (track: Track, index: number) => {
+  const getTrackLabel = (track: Track) => {
     const videoTracks = tracks.filter(t => t.type !== 'audio');
     const audioTracks = tracks.filter(t => t.type === 'audio');
     if (track.type === 'audio') {
@@ -350,7 +350,7 @@ const Timeline: React.FC<TimelineProps> = ({
       return `A${audioIndex + 1}`;
     } else {
       const videoIndex = videoTracks.indexOf(track);
-      return `V${videoTracks.length - videoIndex}`;
+      return `V${videoIndex + 1}`;
     }
   };
 
@@ -687,7 +687,7 @@ const Timeline: React.FC<TimelineProps> = ({
               </div>
             )}
 
-            {orderedTracks.map((track, index) => {
+            {orderedTracks.map((track) => {
               const gaps = visibleGaps;
 
               return (
@@ -711,7 +711,7 @@ const Timeline: React.FC<TimelineProps> = ({
                     onDeleteTrack={onDeleteTrack}
                     onUpdateTrack={onUpdateTrack}
                     trackCount={tracks.length}
-                    trackLabel={getTrackLabel(track, index)}
+                    trackLabel={getTrackLabel(track)}
                   />
 
                   {gaps.map((gap, gapIndex) => (

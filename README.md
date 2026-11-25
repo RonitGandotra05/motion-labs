@@ -77,11 +77,12 @@ npm test            # Editing and undo regression checks (Node 22.6+)
 npm run typecheck   # Check TypeScript
 npm run test:editor # Chromium editor and project recovery checks
 npm run test:media  # Chromium import, export, and long-source checks
+npm run test:webkit # WebKit media storage and reload checks
 npm run build       # Create the production app in dist/
 npm run preview     # Preview the production build
 ```
 
-The two Chromium suites require FFmpeg and FFprobe on PATH and a Chromium installed by Playwright. Set `TEST_LONG_EXPORT=1` for a full 13-minute 720p encode.
+Browser suites require FFmpeg and FFprobe on PATH and the corresponding Playwright browsers. Set `TEST_LONG_EXPORT=1` for a full 13-minute 720p encode.
 
 Styles are compiled locally with Tailwind and PostCSS, so the editor does not depend on a runtime styling CDN. The AI SDK loads when a generation tool is used.
 
