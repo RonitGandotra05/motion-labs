@@ -14,7 +14,7 @@ Cut footage. Layer sound. Add a title. Make it yours.
 
 ## Meet your workspace
 
-Motion Labs brings a familiar multi-track editing workflow to a quieter, more focused interface. Neutral charcoal panels, white controls, selective icon colors, and a matching light theme keep your footage at the center. On a phone or tablet, the studio becomes a compact workspace with a persistent preview, quick editing actions, and **Timeline / Media / Properties** navigation.
+Motion Labs puts the Source Monitor, Program Monitor, and Timeline on screen together. The Edit, Color, and Audio workspaces resize the desktop panels and bring the relevant controls into view. On a phone or tablet, the studio becomes a compact workspace with a persistent preview, quick editing actions, and **Timeline / Media / Properties** navigation.
 
 | Desktop studio | Mobile workspace |
 | :---: | :---: |
@@ -30,7 +30,21 @@ Motion Labs brings a familiar multi-track editing workflow to a quieter, more fo
 
 > Your media library and editing state are stored locally in IndexedDB. **File → New project** starts a fresh timeline using the same media library. Download a project file to back up or move your work.
 
+### Media compatibility
+
+Import checks the media inside the file, including whether the browser can decode it for editing and export. The browser suite covers H.264/AAC in MP4, MOV, and MKV, VP8 and VP9 with Opus in WebM, WAV, PCM AIFF, MP3, AAC, M4A, FLAC, Ogg/Opus, PNG, JPEG, BMP, GIF as a still, SVG, and WebP. Support depends on the codec inside the container and the browser. When possible, Motion Labs prepares an editable MP4 or WAV copy locally.
+
+Select an image or video to crop individual edges or use **Center crop to ratio** in Properties. **Media zoom** changes the clip. **Waveform scale** in the Timeline changes only the displayed amplitude.
+
+### Source edits and captions
+
+Choose the destination video and audio tracks in the Source Monitor. **Insert** shifts later unlocked clips to make room, and **Overwrite** replaces just the destination range. Use **F** to find the source frame under the playhead. Mark sequence In and Out points in the Program Monitor, then use **Lift** to leave a gap or **Extract** to close it.
+
+Open **Captions** next to the Project tab to import an SRT or add a caption at the playhead. Select a caption to edit its text in Properties. Captions move and trim on their own timeline tracks. Export an SRT for the selected caption track or enable burn-in in the video export dialog.
+
 ## Editing commands
+
+Drag the desktop panel dividers to resize the workspace, or focus a divider and use the arrow keys. **Window → Reset workspace** restores the Edit layout. Use **Shift+1** through **Shift+7** to focus Project, Source, Timeline, Program, Properties, Mixer, or Effects.
 
 The desktop menu bar exposes **File, Edit, Clip, Sequence, Markers, Graphics, View, Window, and Help**. On smaller screens, open **•••** and choose a command group. Commands are disabled when their selection requirements are not met.
 
@@ -78,6 +92,7 @@ npm run typecheck   # Check TypeScript
 npm run test:editor # Chromium editor and project recovery checks
 npm run test:media  # Chromium import, export, and long-source checks
 npm run test:webkit # WebKit media storage and reload checks
+npm run test:formats # Mixed-format imports, crop, zoom, waveforms, and export
 npm run build       # Create the production app in dist/
 npm run preview     # Preview the production build
 ```

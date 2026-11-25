@@ -5,6 +5,7 @@ import Waveform from './Waveform';
 
 interface TimelineTrackProps {
   trackHeaderWidth?: number;
+  waveformScale: number;
   viewportStart: number;
   viewportWidth: number;
   selectedElementIds?: string[];
@@ -22,6 +23,7 @@ interface TimelineTrackProps {
 const TimelineTrack: React.FC<TimelineTrackProps> = ({
   track,
   viewportStart,
+  waveformScale,
   viewportWidth,
   elements,
   pixelsPerSecond,
@@ -92,7 +94,7 @@ const TimelineTrack: React.FC<TimelineTrackProps> = ({
           {!isAudioTrack ? (
             <>
               {/* Video: Speaker icon for track monitor */}
-              <button
+              {track.type !== 'caption' && <button
                 className={`flex-shrink-0 flex items-center justify-center w-[16px] h-[16px] ${track.isMuted ? 'text-[#e84a4a]' : 'text-gray-500 hover:text-white'}`}
                 aria-label={`Mute ${label}`} aria-pressed={!!track.isMuted}
                 data-tip={track.isMuted ? 'Unmute Track' : 'Mute Track'}
@@ -113,7 +115,7 @@ const TimelineTrack: React.FC<TimelineTrackProps> = ({
                     </>
                   )}
                 </svg>
-              </button>
+              </button>}
               {/* Video Eye Icon */}
               <button
                 className={`flex-shrink-0 flex items-center justify-center w-[16px] h-[16px] ${track.isVisible ? 'text-gray-400 hover:text-white' : 'text-[var(--pp-border)] hover:text-gray-500'}`}
@@ -202,7 +204,7 @@ const TimelineTrack: React.FC<TimelineTrackProps> = ({
               key={el.id}
               data-clip-id={el.id}
               className={`absolute top-[2px] bottom-[2px] rounded-[2px] cursor-grab active:cursor-grabbing select-none overflow-hidden text-[10px] flex items-center px-1.5 whitespace-nowrap
-                ${getClipClass(el.type)}
+                ${el.props.isCaption ? 'caption-clip' : getClipClass(el.type)}
                 ${isSelected ? 'ring-2 ring-white ring-opacity-80 z-10 brightness-110' : 'hover:brightness-110'}
               `}
               style={{ left: `${left}px`, width: `${width}px` }}
@@ -223,6 +225,8 @@ const TimelineTrack: React.FC<TimelineTrackProps> = ({
                     visibleWidth={visibleWidth}
                     playbackRate={el.props.playbackRate}
                     isReversed={el.props.isReversed}
+                    isFreezeFrame={el.props.isFreezeFrame}
+                    scale={waveformScale}
                     color="rgba(6, 76, 60, 0.62)"
                   />
                 </div>

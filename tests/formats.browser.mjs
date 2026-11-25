@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { chromium, webkit } from 'playwright';
+import { createServer } from 'vite';
+
+const dir = await mkdtemp(path.join(tmpdir(), 'motion-labs-formats-'));
+const ffmpeg = (...args) => execFileSync('ffmpeg', ['-v', 'error', '-y', ...args], { timeout: 30000 });
+const file = name => path.join(dir, name);
+const main = file('baseline.mp4');
+ffmpeg('-f','lavfi','-i','testsrc2=size=160x90:rate=24:duration=2','-f','lavfi','-i',
+  'aevalsrc=0.12*sin(2*PI*375*t)|0.3*sin(2*PI*550*t):s=48000:d=2','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-shortest',main);
+ffmpeg('-i',main,'-c','copy',file('quicktime.mov'));
+ffmpeg('-i',main,'-c','copy',file('matroska.mkv'));
+ffmpeg('-i',main,'-c:v','libvpx-vp9','-c:a','libopus',file('vp9.webm'));
+ffmpeg('-i',main,'-c:v','libvpx','-c:a','libopus',file('vp8.webm'));
+const audioFiles = [
+  ['pcm.wav','pcm_s16le'],['uncompressed.aiff','pcm_s16be'],['track.mp3','libmp3lame'],['track.m4a','aac'],
+  ['lossless.flac','flac'],['track.ogg','libopus'],['raw.aac','aac']
+];
+for (const [name,codec] of audioFiles) ffmpeg('-i',main,'-vn','-c:a',codec,file(name));
+for (const name of ['photo.png','photo.jpg','photo.bmp','photo.gif']) ffmpeg('-i',main,'-frames:v','1',file(name));
+await writeFile(file('graphic.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="#2988a7"/></svg>');
+await writeFile(file('unreadable.mov'), 'this is not a media file');
+const videos = ['baseline.mp4','quicktime.mov','matroska.mkv','vp9.webm','vp8.webm'];
+const images = ['photo.png','photo.jpg','photo.bmp','photo.gif','graphic.svg'];
+const server = await createServer({ server: { port: 0, host: '127.0.0.1' } });
+await server.listen();
+const origin = process.env.EDITOR_TEST_URL ?? `http://127.0.0.1:${server.httpServer.address().port}`;
+const engine = process.env.MEDIA_BROWSER === 'webkit' ? webkit : chromium;
+const browser = await engine.launch(engine === chromium ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {});
+const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
+page.setDefaultTimeout(20000);
+const errors = [];
+page.on('pageerror', error => errors.push(error.message));
+const button = (name, scope = page) => scope.getByRole('button', { name, exact: true });
+const menu = async (heading, item) => {
+  await button(`${heading} menu`).click();
+  await page.getByRole('menuitem', { name: item, exact: true }).click();
+};
+const readStore = name => page.evaluate(async name => {
+  const req = indexedDB.open('ReactFrameDB');
+  const db = await new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const request = db.transaction(name).objectStore(name).getAll();
+      request.onsuccess = () => resolve(name === 'media_assets'
+        ? request.result.map(record => ({ name: record.name, type: record.type, mimeType: record.blob?.type ?? record.storage?.mimeType }))
+        : request.result);
+      request.onerror = () => reject(request.error);
+    });
+  } finally { db.close(); }
+}, name);
+const saveReady = () => page.getByRole('status', { name: 'Project autosave' }).getByText('Project saved locally').waitFor();
+const savedElements = async () => { await saveReady(); return (await readStore('project_state'))[0].elements; };
+const program = page.locator('#program-panel');
+const source = page.locator('#source-panel');
+const clipItems = page.locator('[data-clip-id]');
+const waveform = page.getByRole('slider', { name: 'Timeline zoom', exact: true });
+try {
+  await page.goto(origin);
+  if (engine === chromium) {
+    const webp = await page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 160; canvas.height = 90;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#a03050'; ctx.fillRect(0,0,160,90);
+      return canvas.toDataURL('image/webp');
+    });
+    await writeFile(file('photo.webp'), Buffer.from(webp.split(',')[1], 'base64'));
+    images.push('photo.webp');
+  }
+  const names = [...videos, ...audioFiles.map(([name]) => name), ...images];
+  await page.locator('#media-import').setInputFiles([...names, 'unreadable.mov'].map(file));
+  await page.getByRole('heading', { name: 'Could not import media' }).waitFor({ timeout: 45000 });
+  const failed = (await page.getByRole('heading', { name: 'Could not import media' }).locator('..').innerText()).trim();
+  const records = await readStore('media_assets');
+  console.log(JSON.stringify({ saved: records.map(record => [record.name, record.type, record.mimeType]), failed }, null, 2));
+  assert.equal(records.length, names.length, failed);
+  assert.match(failed, /unreadable\.mov/);
+  assert.equal(records.find(record => record.name === 'uncompressed.aiff').mimeType, 'audio/wav');
+  await button('OK').click();
+  const asset = name => page.locator('[data-media-asset]').filter({ hasText: name });
+  for (const name of videos) {
+    await asset(name).click();
+    await source.locator('video').waitFor();
+    await page.waitForFunction(() => document.querySelector('#source-panel video')?.readyState >= 2);
+    assert.ok(await button('Play', source).isEnabled(), name);
+  }
+  for (const [name] of audioFiles) {
+    await asset(name).click();
+    await source.locator('audio').waitFor({ state: 'attached' });
+    await button('Play', source).click();
+    await page.waitForFunction(() => document.querySelector('#source-panel audio')?.currentTime > 0);
+    await button('Pause', source).click();
+  }
+  for (const name of images) {
+    await asset(name).click();
+    await source.locator('img').waitFor();
+    assert.ok(await source.locator('img').evaluate(async image => { await image.decode(); return image.naturalWidth > 0; }), name);
+  }
+  await asset('matroska.mkv').dblclick();
+  await clipItems.nth(1).waitFor();
+  const canvas = page.getByLabel('Audio waveform', { exact: true });
+  await canvas.waitFor();
+  const amplitude = () => canvas.evaluate(canvas => {
+    const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    const half = canvas.height / 2;
+    let first = 0, second = 0;
+    for (let i = 3; i < pixels.length; i += 4) {
+      if (pixels[i] < 80) continue;
+      if (Math.floor(i / 4 / canvas.width) < half) first++; else second++;
+    }
+    return [first, second];
+  });
+  const original = await amplitude();
+  assert.ok(original[0] > 0 && original[1] > original[0] * 1.25, JSON.stringify(original));
+  await page.getByLabel('Waveform scale').selectOption('4');
+  await page.waitForFunction(() => document.querySelector('[aria-label="Waveform scale"]').value === '4');
+  const enlarged = await amplitude();
+  assert.ok(enlarged[1] > original[1] * 1.5, JSON.stringify({original,enlarged}));
+  await button('Zoom timeline in').click();
+  assert.ok(Number(await waveform.inputValue()) > 0);
+  assert.ok(await canvas.evaluate(canvas => canvas.width <= Math.ceil(window.innerWidth * Math.min(2, devicePixelRatio))));
+  const media = (await savedElements()).find(clip => clip.type === 'VIDEO');
+  await menu('Window','Effect controls');
+  const inspector = page.locator('#inspector-panel');
+  await program.getByLabel('Sequence aspect ratio').selectOption('1:1');
+  await inspector.getByLabel('Crop ratio').selectOption('9:16');
+  assert.ok((await savedElements()).find(clip => clip.id === media.id).props.cropLeft > 30);
+  await inspector.getByLabel('Crop left',{exact:true}).press('End');
+  const edited = (await savedElements()).find(clip => clip.id === media.id);
+  assert.ok(edited.props.cropLeft + edited.props.cropRight < 100);
+  await inspector.getByLabel('Media zoom',{exact:true}).press('End');
+  assert.equal((await savedElements()).find(clip => clip.id === media.id).props.mediaZoom, 3);
+  await button('Reset Crop',inspector).click();
+  assert.equal((await savedElements()).find(clip => clip.id === media.id).props.cropLeft, 0);
+  await page.reload();
+  await clipItems.nth(1).waitFor();
+  assert.equal(await program.getByLabel('Sequence aspect ratio').inputValue(),'1:1');
+  assert.equal((await savedElements()).find(clip => clip.id === media.id).props.mediaZoom,3);
+
+  if (engine === chromium) {
+    await button('Export').click();
+    const dialog = page.getByRole('dialog',{name:'Export settings'});
+    await dialog.getByRole('button',{name:/^HD 720p/}).click();
+    const download = page.waitForEvent('download',{timeout:30000});
+    await button('Export Video',dialog).click();
+    const out = file('matrix.mp4');
+    await (await download).saveAs(out);
+    const {streams} = JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-of','json',out]));
+    assert.ok(streams.some(stream => stream.codec_name === 'h264' && stream.width === 1280 && stream.height === 1280));
+    assert.ok(streams.some(stream => stream.codec_name === 'aac' && stream.channels === 2));
+  }
+  assert.deepEqual(errors,[]);
+  console.log(`${engine.name()} passed mixed batch import, preview, crop/zoom, stereo waveform magnification, reload${engine === chromium ? ', and square MP4 export' : ''}.`);
+} finally {
+  await browser.close();
+  await server.close();
+  await rm(dir,{recursive:true,force:true});
+}

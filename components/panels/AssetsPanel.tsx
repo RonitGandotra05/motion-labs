@@ -3,7 +3,7 @@ import { TypeIcon, SquareIcon, UploadIcon, SparklesIcon, VideoIcon, MusicIcon, I
 import { ElementType } from '../../types';
 import { generateComponentConfig, generateImage, getStoredApiKey } from '../../services/geminiService';
 import { saveAsset, getAssets, deleteAsset, MediaAsset } from '../../utils/db';
-import { probeMedia } from '../../utils/probeMedia';
+import { prepareMediaImport } from '../../utils/importMedia';
 import { ConfirmDialog, InputDialog } from '../ui/Modal';
 
 interface AssetsPanelProps {
@@ -13,15 +13,10 @@ interface AssetsPanelProps {
   onRemoveAsset: (id: string) => void;
   isAssetInUse: (id: string) => boolean;
   mediaVersion: number;
-  panelWidth?: number;
   onOpenSettings?: () => void;
 }
 
-const VIDEO_EXTENSIONS = ['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v', 'mpeg', 'mpg', '3gp', 'ogv', 'wmv', 'flv', 'f4v', 'ts', 'm2ts', 'mts', 'asf', 'qt', 'vob'];
-const AUDIO_EXTENSIONS = ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'oga', 'flac', 'aiff', 'aif', 'weba', 'wma', 'alac', 'amr', 'opus', 'mid', 'midi', 'mp2', 'ac3'];
-const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'avif', 'heic', 'heif', 'tif', 'tiff', 'ico', 'raw', 'dng'];
-
-const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onPreviewAsset, onRemoveAsset, isAssetInUse, mediaVersion, panelWidth, onOpenSettings }) => {
+const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onPreviewAsset, onRemoveAsset, isAssetInUse, mediaVersion, onOpenSettings }) => {
   const [activeTab, setActiveTab] = useState<'library' | 'image'>('library');
   const [searchQuery, setSearchQuery] = useState('');
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -29,7 +24,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
   const [libraryAssets, setLibraryAssets] = useState<MediaAsset[]>([]);
   const [assetPreviewUrls, setAssetPreviewUrls] = useState<Record<string, string>>({});
   const assetPreviewUrlsRef = useRef<Record<string, string>>({});
-  const [importProgress, setImportProgress] = useState<{ current: number; total: number } | null>(null);
+  const [importProgress, setImportProgress] = useState<{ current: number; total: number; phase?: string } | null>(null);
   const [assetPreviewSize, setAssetPreviewSize] = useState(64);
 
   // Recorder State
@@ -235,23 +230,6 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
     setLibraryAssets(assets);
   };
 
-  const getAssetTypeForFile = (file: File) => {
-    const normalizedType = file.type.toLowerCase();
-    if (normalizedType.startsWith('video/') || normalizedType.includes('video')) return ElementType.VIDEO;
-    if (normalizedType.startsWith('audio/') || normalizedType.includes('audio') || normalizedType === 'application/ogg') return ElementType.AUDIO;
-    if (normalizedType.startsWith('image/') || normalizedType.includes('image')) return ElementType.IMAGE;
-
-    const lowerName = file.name.toLowerCase();
-    const extension = lowerName.includes('.') ? lowerName.split('.').pop() : '';
-    if (!extension) return null;
-
-    if (VIDEO_EXTENSIONS.includes(extension)) return ElementType.VIDEO;
-    if (AUDIO_EXTENSIONS.includes(extension)) return ElementType.AUDIO;
-    if (IMAGE_EXTENSIONS.includes(extension)) return ElementType.IMAGE;
-
-    return null;
-  };
-
   const stopPhotoCapture = () => {
     photoStreamRef.current?.getTracks().forEach(track => track.stop());
     photoStreamRef.current = null;
@@ -262,29 +240,26 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
 
   const showError = (title: string, message: string) => setErrorModal({ isOpen: true, title, message });
   const importing = useRef(false);
+  const [importNotice, setImportNotice] = useState('');
 
   const importFiles = async (files: File[]) => {
     if (!files.length || importing.current) return;
     importing.current = true;
     const failures: string[] = [];
+    const conversions: string[] = [];
+    setImportNotice('');
     try {
       for (const [index, file] of files.entries()) {
         setImportProgress({ current: index + 1, total: files.length });
-        const type = getAssetTypeForFile(file);
-        if (!type) {
-          failures.push(`${file.name} — choose a video, audio, or image file.`);
-          continue;
-        }
-        const url = URL.createObjectURL(file);
         try {
-          await probeMedia(url, type, file);
-          await saveAsset(file, type, file.name);
+          const prepared = await prepareMediaImport(file, phase => setImportProgress({ current: index + 1, total: files.length, phase }));
+          try { await saveAsset(prepared.blob, prepared.type, file.name); }
+          finally { await prepared.release?.(); }
+          if (prepared.convertedTo) conversions.push(`${file.name} → ${prepared.convertedTo}`);
         } catch (error) {
           const reason = error instanceof DOMException && error.name === 'QuotaExceededError'
             ? 'Browser storage is full.' : error instanceof Error ? error.message : 'Import failed.';
           failures.push(`${file.name} — ${reason}`);
-        } finally {
-          URL.revokeObjectURL(url);
         }
       }
       await refreshLibrary();
@@ -294,6 +269,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
       setImportProgress(null);
       importing.current = false;
     }
+    if (conversions.length) setImportNotice(`Prepared editable copies locally. ${conversions.join(' · ')}`);
     if (failures.length) showError('Could not import media', failures.join(' '));
   };
 
@@ -653,7 +629,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
     <div
       className="assets-panel relative flex h-full min-w-0 w-full flex-col overflow-x-hidden bg-pp-dark text-pp-text transition-colors"
       style={{
-        width: panelWidth ? `${panelWidth}px` : '280px',
+        width: '100%',
         maxWidth: '100%'
       }}
     >
@@ -737,6 +713,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
 
             {/* ═══════════ SECTION 1: RESOURCE MANAGER ═══════════ */}
             <div className="flex-1 flex flex-col">
+              {importNotice && <p className="px-3 py-1 text-[10px] text-pp-text-dim" role="status">{importNotice}</p>}
               {/* Resource Manager Header Bar */}
               <div className="asset-toolbar flex items-center justify-between px-3 py-[6px] bg-[var(--pp-bg-darkest)] border-b border-[var(--pp-border)] flex-shrink-0">
                 <span className="text-[10px] text-gray-400 uppercase font-bold tracking-wider">Media library</span>
@@ -803,7 +780,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
                 {importProgress && (
                   <div className="text-center py-4 text-pp-text-dim text-[10px] px-4">
                     <div className="inline-block w-4 h-4 border-2 border-pp-accent border-t-transparent rounded-full animate-spin mb-2" />
-                    <p className="text-blue-400 font-semibold">Importing {importProgress.current}/{importProgress.total} files...</p>
+                    <p className="text-blue-400 font-semibold">Importing {importProgress.current}/{importProgress.total}{importProgress.phase && ` · ${importProgress.phase}`} files...</p>
                   </div>
                 )}
                 {libraryAssets.length === 0 && !importProgress && (

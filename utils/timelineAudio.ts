@@ -1,11 +1,10 @@
 import { ALL_FORMATS, AudioBufferSink, Input, UrlSource, type WrappedAudioBuffer } from 'mediabunny';
-import { ElementType, type EditorElement, type Track } from '../types';
-import { audioGainAt, sourceTimeAt } from './mediaTiming';
+import type { EditorElement, Track } from '../types';
+import { audibleSource, audioGainAt, sourceTimeAt } from './mediaTiming';
 
 // Only the current decoding packet and a one-second mix are retained per active clip.
 export async function* renderTimelineAudio(elements: EditorElement[], tracks: Track[], duration: number, sampleRate = 48000, channels = 2) {
-  const clips = elements.filter(clip => (clip.type === ElementType.AUDIO || clip.type === ElementType.VIDEO) &&
-    clip.props.src && !clip.props.isMuted && !tracks.find(track => track.id === clip.trackId)?.isMuted);
+  const clips = elements.filter(clip => audibleSource(clip, tracks));
   const cursors = new Map<string, {
     input: Input; sink: AudioBufferSink; iterator?: AsyncGenerator<WrappedAudioBuffer>; packet?: WrappedAudioBuffer; done?: boolean;
   }>();

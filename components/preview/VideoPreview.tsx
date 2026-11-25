@@ -1,3 +1,5 @@
+import { cropInsets, getTransitionState, mediaObjectFit } from '../../utils/mediaGeometry';
+import { captionFontSize } from '../../utils/captions';
 import React, { useRef, useEffect, useState } from 'react';
 import { visualFilter } from '../../utils/visualFilters';
 import { renderOrder } from '../../utils/mediaTiming';
@@ -54,7 +56,11 @@ const VideoPreview = ({
     { value: '1:1', label: 'Square', detail: 'Post / album' },
     { value: '4:3', label: 'Classic Landscape', detail: 'Presentation' },
     { value: '3:4', label: 'Classic Portrait', detail: 'Poster layout' },
-    { value: '9:4', label: 'Banner', detail: 'Wide strip' }
+    { value: '9:4', label: 'Banner', detail: 'Wide strip' },
+    { value: '21:9', label: 'Ultrawide', detail: 'Wide video' },
+    { value: '2:1', label: 'Wide', detail: 'Wide video' },
+    { value: '3:2', label: 'Landscape photo', detail: 'Photography' },
+    { value: '2:3', label: 'Portrait photo', detail: 'Photography' }
   ];
   const activeAspectRatioPreset = aspectRatioPresets.find(preset => preset.value === aspectRatio);
   const parsedAspectRatio = (() => {
@@ -71,17 +77,6 @@ const VideoPreview = ({
   const [showSafeMargins, setShowSafeMargins] = useState(false);
   const [showCenterGuide, setShowCenterGuide] = useState(false);
   const [monitorZoom, setMonitorZoom] = useState<'fit' | '50' | '100' | '200'>('fit');
-
-  const getMediaObjectFit = (fitMode?: EditorElement['props']['mediaFitMode']) => {
-    switch (fitMode) {
-      case 'fill':
-        return 'cover';
-      case 'stretch':
-        return 'fill';
-      default:
-        return 'contain';
-    }
-  };
 
   const getMonitorScale = () => {
     switch (monitorZoom) {
@@ -463,79 +458,15 @@ const VideoPreview = ({
 
   const orderedElements = React.useMemo(() => [...elements].sort(renderOrder), [elements]);
 
-  const renderVisualElement = (el: EditorElement) => {
+  const renderVisualElement = (el: EditorElement, layer: number) => {
     if (currentTime < el.startTime || currentTime > el.startTime + el.duration || (currentTime === el.startTime + el.duration && currentTime !== duration)) return null;
     if (el.type === ElementType.AUDIO || tracks.find(track => track.id === el.trackId)?.isVisible === false) return null;
 
     const isSelected = selectedElementId === el.id;
 
-    // Calculate transition effects
     const elapsedTime = currentTime - el.startTime;
-    const remainingTime = (el.startTime + el.duration) - currentTime;
-    let transitionOpacity = 1;
-    let transitionTransform = '';
-
-    // Transition In
-    if (el.transitionIn && el.transitionIn.type !== 'none' && elapsedTime < el.transitionIn.duration) {
-      const progress = elapsedTime / el.transitionIn.duration;
-      switch (el.transitionIn.type) {
-        case 'fade':
-        case 'dissolve':
-          transitionOpacity = progress;
-          break;
-        case 'zoom-in':
-          transitionOpacity = progress;
-          transitionTransform = `scale(${0.5 + 0.5 * progress})`;
-          break;
-        case 'zoom-out':
-          transitionOpacity = progress;
-          transitionTransform = `scale(${1.5 - 0.5 * progress})`;
-          break;
-        case 'wipe-left':
-          transitionTransform = `translateX(${(1 - progress) * 100}%)`;
-          break;
-        case 'wipe-right':
-          transitionTransform = `translateX(${(progress - 1) * 100}%)`;
-          break;
-        case 'wipe-up':
-          transitionTransform = `translateY(${(1 - progress) * 100}%)`;
-          break;
-        case 'wipe-down':
-          transitionTransform = `translateY(${(progress - 1) * 100}%)`;
-          break;
-      }
-    }
-
-    // Transition Out
-    if (el.transitionOut && el.transitionOut.type !== 'none' && remainingTime < el.transitionOut.duration) {
-      const progress = remainingTime / el.transitionOut.duration;
-      switch (el.transitionOut.type) {
-        case 'fade':
-        case 'dissolve':
-          transitionOpacity = Math.min(transitionOpacity, progress);
-          break;
-        case 'zoom-in':
-          transitionOpacity = Math.min(transitionOpacity, progress);
-          transitionTransform = `scale(${1.5 - 0.5 * progress})`;
-          break;
-        case 'zoom-out':
-          transitionOpacity = Math.min(transitionOpacity, progress);
-          transitionTransform = `scale(${0.5 + 0.5 * progress})`;
-          break;
-        case 'wipe-left':
-          transitionTransform = `translateX(${(progress - 1) * 100}%)`;
-          break;
-        case 'wipe-right':
-          transitionTransform = `translateX(${(1 - progress) * 100}%)`;
-          break;
-        case 'wipe-up':
-          transitionTransform = `translateY(${(progress - 1) * 100}%)`;
-          break;
-        case 'wipe-down':
-          transitionTransform = `translateY(${(1 - progress) * 100}%)`;
-          break;
-      }
-    }
+    const transition = getTransitionState(el, currentTime);
+    const crop = cropInsets(el.props);
 
     // Text Animation Logic
     let textContent = el.props.text;
@@ -582,31 +513,32 @@ const VideoPreview = ({
       width: `${el.width}%`,
       height: `${el.height}%`,
       transform: [
-        `rotate(${el.rotation}deg)`,
-        transitionTransform,
+        `translate(${transition.translateX}%, ${transition.translateY}%)`,
+        `rotate(${el.rotation}deg) scale(${transition.scale})`,
         el.flipX ? 'scaleX(-1)' : '',
         el.flipY ? 'scaleY(-1)' : ''
       ].filter(Boolean).join(' '),
       cursor: isSelected ? 'move' : 'default',
-      zIndex: el.trackId,
+      zIndex: layer,
       border: isSelected ? '2px solid #3b82f6' : 'none',
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
       boxSizing: 'border-box',
-      opacity: transitionOpacity,
+      opacity: transition.opacity,
     };
 
     const contentStyle: React.CSSProperties = {
       backgroundColor: el.props.backgroundColor,
       color: el.props.color || 'white',
       borderRadius: el.props.borderRadius ? `${el.props.borderRadius}px` : '0',
-      fontSize: el.props.fontSize ? `${el.props.fontSize}px` : '16px',
+      fontSize: el.props.isCaption ? captionFontSize(Math.min(stageSize.height, stageSize.width / parsedAspectRatio), el.props.fontSize) :
+        el.props.fontSize ? `${el.props.fontSize}px` : '16px',
       opacity: (el.props.opacity ?? 1) * textAnimOpacity,
       width: '100%',
       height: '100%',
       display: 'flex',
-      alignItems: el.type === ElementType.TEXT ? 'flex-start' : 'center',
+      alignItems: el.type === ElementType.TEXT && !el.props.isCaption ? 'flex-start' : 'center',
       justifyContent: el.props.textAlign || 'center',
       overflow: 'hidden',
       border: el.props.borderWidth ? `${el.props.borderWidth}px solid ${el.props.borderColor || 'black'}` : 'none',
@@ -638,13 +570,13 @@ const VideoPreview = ({
       opacity: contentStyle.opacity,
       filter: contentStyle.filter,
       mixBlendMode: contentStyle.mixBlendMode,
-      clipPath: `inset(${el.props.cropTop ?? 0}% ${el.props.cropRight ?? 0}% ${el.props.cropBottom ?? 0}% ${el.props.cropLeft ?? 0}%)`
+      clipPath: `inset(${crop.top}% ${crop.right}% ${crop.bottom}% ${crop.left}% round ${contentStyle.borderRadius})`
     };
 
     const mediaStyle: React.CSSProperties = {
       width: '100%',
       height: '100%',
-      objectFit: getMediaObjectFit(el.props.mediaFitMode),
+      objectFit: mediaObjectFit(el.props.mediaFitMode),
       transform: `scale(${el.props.mediaZoom ?? 1})`,
       transformOrigin: 'center center',
       pointerEvents: 'none'
@@ -702,7 +634,7 @@ const VideoPreview = ({
         )}
 
         {(el.type === ElementType.TEXT || el.type === ElementType.SHAPE) && (
-          <div style={contentStyle} className="p-2 whitespace-pre-wrap text-center">
+          <div style={contentStyle} className={`whitespace-pre-wrap text-center ${el.props.isCaption ? 'px-1' : 'p-2'}`}>
             {textContent}
           </div>
         )}
@@ -724,7 +656,7 @@ const VideoPreview = ({
     if (!showSafeMargins && !showCenterGuide) return null;
 
     return (
-      <div className="pointer-events-none absolute inset-0 z-40">
+      <div className="pointer-events-none absolute inset-0 z-[2147483640]">
         {showSafeMargins && (
           <>
             <div

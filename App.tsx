@@ -3,15 +3,18 @@ import { LayersIcon, PlusIcon, ScissorsIcon, TrashIcon, VideoIcon, FolderOpenIco
 import AssetsPanel from './components/panels/AssetsPanel';
 import SettingsPanel from './components/panels/SettingsPanel';
 import PropertiesPanel from './components/panels/PropertiesPanel';
+import CaptionsPanel from './components/panels/CaptionsPanel';
+import { type CaptionCue } from './utils/captions';
 import ColorPanel from './components/panels/ColorPanel';
-import SourceMonitorPanel, { type SourceClip, type SourceRange } from './components/panels/SourceMonitorPanel';
+import SourceMonitorPanel, { type SourceClip, type SourceRange, type SourcePlacement } from './components/panels/SourceMonitorPanel';
 import EffectsPanel from './components/panels/EffectsPanel';
 import AudioMixerPanel from './components/panels/AudioMixerPanel';
 import VideoPreview from './components/preview/VideoPreview';
 import Timeline from './components/timeline/Timeline';
-import MenuBar, { type EditorMenus } from './components/ui/MenuBar';
+import WorkspaceDivider from './components/ui/WorkspaceDivider';
+import MenuBar, { type EditorMenus, type WorkspaceMode } from './components/ui/MenuBar';
 import PanelDialog from './components/ui/PanelDialog';
-import { selectedClips, cloneClips, pasteClips, deleteClips, canRippleDelete, splitClips, splittableClips, emptySequenceRanges } from './utils/editing';
+import { selectedClips, cloneClips, pasteClips, deleteClips, canRippleDelete, splitClips, splittableClips, emptySequenceRanges, editSequenceRange, type EditRange } from './utils/editing';
 import ToolsPanel from './components/ui/ToolsPanel';
 import type { ToolMode } from './components/ui/ToolsPanel';
 import { ProjectState, Track, EditorElement, ElementType, ElementProps, Marker } from './types';
@@ -19,7 +22,7 @@ import { DEFAULT_TRACKS, INITIAL_DURATION, PIXELS_PER_SECOND_DEFAULT, TIMELINE_T
 import { getAssetById, getAssets, saveProjectState, loadProjectState, withoutBlobUrls, type MediaAsset, type ProjectSnapshot } from './utils/db';
 import { saveProjectToFile, openProjectFilePicker, loadProjectFromFile } from './utils/projectFile';
 import { probeMedia, type MediaMetadata } from './utils/probeMedia';
-import { timelineEnd } from './utils/mediaTiming';
+import { timelineEnd, sourceTimeAt, renderOrder } from './utils/mediaTiming';
 import { historyManager, HistoryState } from './utils/history';
 import KeyboardShortcutsModal from './components/ui/KeyboardShortcutsModal';
 import ExportModal from './components/ui/ExportModal';
@@ -35,17 +38,15 @@ import {
 const OLD_STORAGE_KEY = 'reactframe_project'; // For migration from localStorage
 const DEFAULT_PREVIEW_ASPECT_RATIO = 16 / 9;
 
+const WORKSPACE_PRESETS = {
+  edit: { inspector: 'properties', libraryWidth: 290, inspectorWidth: 288, timelineRatio: 0.43 },
+  color: { inspector: 'color', libraryWidth: 258, inspectorWidth: 352, timelineRatio: 0.32 },
+  audio: { inspector: 'mixer', libraryWidth: 258, inspectorWidth: 330, timelineRatio: 0.50 }
+} as const;
+
+type InspectorTab = typeof WORKSPACE_PRESETS[WorkspaceMode]['inspector'];
+
 function App() {
-  const MIN_SIDE_PANEL_WIDTH = 240;
-  const MAX_SIDE_PANEL_WIDTH = 520;
-  const MIN_PREVIEW_WIDTH = 360;
-  const MIN_TIMELINE_CONTENT_WIDTH = TIMELINE_TRACK_HEADER_WIDTH + 360;
-  const MIN_TIMELINE_HEIGHT = 180;
-  const MIN_WORKSPACE_HEIGHT = 240;
-
-  const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max));
-
-  const appRef = useRef<HTMLDivElement>(null);
   const desktopWorkspaceRef = useRef<HTMLDivElement>(null);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [exportInitialType, setExportInitialType] = useState<'video' | 'audio' | undefined>(undefined);
@@ -83,18 +84,22 @@ function App() {
       return asset ? { ...clip, mediaOffset: Math.max(0, clip.mediaOffset || 0), props: { ...clip.props, src: getAssetUrl(asset) } } : clip;
     });
   };
-  const [timelineHeight, setTimelineHeight] = useState(() => Math.min(340, Math.max(240, Math.round(window.innerHeight * 0.38))));
-  const [isResizingTimeline, setIsResizingTimeline] = useState(false);
-  const [leftPanelWidth, setLeftPanelWidth] = useState(340);
-  const [rightPanelWidth, setRightPanelWidth] = useState(300);
-  const [isResizingTopLeft, setIsResizingTopLeft] = useState(false);
-  const [isResizingBottomLeft, setIsResizingBottomLeft] = useState(false);
-  const [isResizingRight, setIsResizingRight] = useState(false);
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('edit');
+  const [workspaceSize, setWorkspaceSize] = useState({ width: window.innerWidth, height: window.innerHeight });
+  const [workspaceOverrides, setWorkspaceOverrides] = useState<{ libraryWidth?: number; inspectorWidth?: number; timelineHeight?: number }>({});
+  const preset = WORKSPACE_PRESETS[workspaceMode];
+  const libraryMax = Math.max(230, Math.min(420, Math.floor(workspaceSize.width * 0.32)));
+  const inspectorMax = Math.max(232, Math.min(440, Math.floor(workspaceSize.width * 0.34)));
+  const timelineMin = Math.max(120, Math.min(220, Math.floor(workspaceSize.height * 0.35)));
+  const timelineMax = Math.max(timelineMin, workspaceSize.height - 212);
+  const libraryWidth = Math.min(libraryMax, workspaceOverrides.libraryWidth ?? preset.libraryWidth);
+  const inspectorWidth = Math.min(inspectorMax, workspaceOverrides.inspectorWidth ?? preset.inspectorWidth);
+  const timelineHeight = Math.min(timelineMax, Math.max(timelineMin, workspaceOverrides.timelineHeight ?? Math.round(workspaceSize.height * preset.timelineRatio)));
   const [audioLevels, setAudioLevels] = useState<[number, number]>([0, 0]);
   const [snapEnabled, setSnapEnabled] = useState(true); // Magnetic snap toggle
   const [showKeyboardShortcuts, setShowKeyboardShortcuts] = useState(false);
-  const [activeRightTab, setActiveRightTab] = useState<'source' | 'properties' | 'color'>('source');
-  const [activeLeftBottomTab, setActiveLeftBottomTab] = useState<'project' | 'effects'>('project');
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('properties');
+  const [activeLeftBottomTab, setActiveLeftBottomTab] = useState<'project' | 'effects' | 'captions'>('project');
   const [clipboardClips, setClipboardClips] = useState<EditorElement[]>(() => {
     try {
       const data = JSON.parse(localStorage.getItem('reactframe_clipboard') || '[]');
@@ -104,8 +109,9 @@ function App() {
   useEffect(() => {
     try { localStorage.setItem('reactframe_clipboard', JSON.stringify(withoutBlobUrls(clipboardClips))); } catch { /* Keep the in-memory clipboard available when storage is full. */ }
   }, [clipboardClips]);
-  const [floatingPanel, setFloatingPanel] = useState<'source' | 'effects' | 'audio' | 'rename' | null>(null);
+  const [floatingPanel, setFloatingPanel] = useState<'source' | 'effects' | 'audio' | 'captions' | 'rename' | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [sequenceMarks, setSequenceMarks] = useState<{ in?: number; out?: number }>({});
   const [sourceClip, setSourceClip] = useState<SourceClip | null>(null);
   const [activeMobileTab, setActiveMobileTab] = useState<'timeline' | 'assets' | 'properties'>('timeline');
   const [toolMode, setToolMode] = useState<ToolMode>('pointer');
@@ -172,6 +178,8 @@ function App() {
         ) {
           return el;
         }
+        const previousLayout = getMediaFrameLayout(el.props.sourceAspectRatio, parseAspectRatio(previewAspectRatio), el.props.mediaFitMode);
+        if ((['x', 'y', 'width', 'height'] as const).some(key => Math.abs(el[key] - previousLayout[key]) > 0.01)) return el;
         const layout = getMediaFrameLayout(
           el.props.sourceAspectRatio,
           frameAspectRatio,
@@ -404,95 +412,15 @@ function App() {
     }) : prev);
   }, [sequenceEnd]);
 
-  // Panel resize effect
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      const workspaceRect = desktopWorkspaceRef.current?.getBoundingClientRect();
-      const appRect = appRef.current?.getBoundingClientRect();
-
-      if (isResizingTimeline && appRect && workspaceRect) {
-        const maxTimelineHeight = Math.max(
-          MIN_TIMELINE_HEIGHT,
-          workspaceRect.height - MIN_WORKSPACE_HEIGHT - 8
-        );
-        const newHeight = clamp(workspaceRect.bottom - e.clientY - 4, MIN_TIMELINE_HEIGHT, maxTimelineHeight);
-        setTimelineHeight(newHeight);
-      }
-
-      if (workspaceRect) {
-        const maxSharedLeftWidth = Math.min(MAX_SIDE_PANEL_WIDTH, workspaceRect.width - MIN_TIMELINE_CONTENT_WIDTH - 54 - (window.innerWidth >= 1200 ? 108 : 0));
-        if (isResizingTopLeft) {
-          const maxLeftWidth = maxSharedLeftWidth;
-          const newWidth = clamp(e.clientX - workspaceRect.left, MIN_SIDE_PANEL_WIDTH, maxLeftWidth);
-          setLeftPanelWidth(newWidth);
-        }
-
-        if (isResizingBottomLeft) {
-          const maxLeftWidth = maxSharedLeftWidth;
-          const newWidth = clamp(e.clientX - workspaceRect.left, MIN_SIDE_PANEL_WIDTH, maxLeftWidth);
-          setLeftPanelWidth(newWidth);
-        }
-
-        if (isResizingRight) {
-          // Keep right resize logic if any right panels exist, otherwise it's a no-op
-          const maxRightWidth = workspaceRect.width - MIN_PREVIEW_WIDTH;
-          const newWidth = clamp(workspaceRect.right - e.clientX, MIN_SIDE_PANEL_WIDTH, maxRightWidth);
-          setRightPanelWidth(newWidth);
-        }
-      }
-    };
-
-    const handleMouseUp = () => {
-      setIsResizingTimeline(false);
-      setIsResizingTopLeft(false);
-      setIsResizingBottomLeft(false);
-      setIsResizingRight(false);
-    };
-
-    const isResizing = isResizingTimeline || isResizingTopLeft || isResizingBottomLeft || isResizingRight;
-
-    if (isResizing) {
-      document.addEventListener('mousemove', handleMouseMove);
-      document.addEventListener('mouseup', handleMouseUp);
-      document.body.style.cursor = isResizingTimeline ? 'ns-resize' : 'ew-resize';
-      document.body.style.userSelect = 'none';
-    }
-
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-    };
-  }, [isResizingTimeline, isResizingTopLeft, isResizingBottomLeft, isResizingRight]);
-
-  useEffect(() => {
-    if (isMobile) return;
-
-    const syncDesktopPanelBounds = () => {
-      const workspaceRect = desktopWorkspaceRef.current?.getBoundingClientRect();
-      const appRect = appRef.current?.getBoundingClientRect();
-
-      if (workspaceRect) {
-        const maxLeftWidth = Math.min(MAX_SIDE_PANEL_WIDTH, workspaceRect.width - MIN_TIMELINE_CONTENT_WIDTH - 54 - (window.innerWidth >= 1200 ? 108 : 0));
-        const maxRightWidth = workspaceRect.width - MIN_PREVIEW_WIDTH;
-
-        setLeftPanelWidth(prev => clamp(prev, MIN_SIDE_PANEL_WIDTH, maxLeftWidth));
-        setRightPanelWidth(prev => clamp(prev, MIN_SIDE_PANEL_WIDTH, maxRightWidth));
-      }
-
-      if (workspaceRect && appRect) {
-        const maxTimelineHeight = Math.max(
-          MIN_TIMELINE_HEIGHT,
-          workspaceRect.height - MIN_WORKSPACE_HEIGHT - 8
-        );
-        setTimelineHeight(prev => clamp(prev, MIN_TIMELINE_HEIGHT, maxTimelineHeight));
-      }
-    };
-
-    syncDesktopPanelBounds();
-    window.addEventListener('resize', syncDesktopPanelBounds);
-    return () => window.removeEventListener('resize', syncDesktopPanelBounds);
+  useLayoutEffect(() => {
+    const workspace = desktopWorkspaceRef.current;
+    if (!workspace) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      setWorkspaceSize({ width: Math.floor(width), height: Math.floor(height) });
+    });
+    observer.observe(workspace);
+    return () => observer.disconnect();
   }, [isMobile, isRestoring]);
 
   // Save current state to history (call before making changes)
@@ -589,6 +517,18 @@ function App() {
         return;
       }
 
+      if (!isMobile && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && /^Digit[1-7]$/.test(e.code)) {
+        e.preventDefault();
+        const panel = ['project-panel', 'source-panel', 'timeline-panel', 'program-panel',
+          'inspector-panel', 'inspector-panel', 'project-panel'][Number(e.code.at(-1)) - 1];
+        if (e.code === 'Digit1') setActiveLeftBottomTab('project');
+        if (e.code === 'Digit5') setInspectorTab('properties');
+        if (e.code === 'Digit6') setInspectorTab('mixer');
+        if (e.code === 'Digit7') setActiveLeftBottomTab('effects');
+        (e.code === 'Digit2' ? document.querySelector<HTMLElement>('#source-panel .source-monitor') : document.getElementById(panel))?.focus();
+        return;
+      }
+
       if (e.key === '?') {
         e.preventDefault();
         setShowKeyboardShortcuts(true);
@@ -612,6 +552,21 @@ function App() {
       if (e.key === ' ' || e.code === 'Space') {
         e.preventDefault();
         togglePlay();
+        return;
+      }
+
+      const unmodified = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+      if (unmodified && ['i', 'o', ';', "'", 'f'].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+        if (e.key === 'i' || e.key === 'o') markSequence(e.key === 'i' ? 'in' : 'out');
+        if (e.key === ';' || e.key === "'") editMarkedSequence(e.key === ';' ? 'lift' : 'extract');
+        if (e.key.toLowerCase() === 'f') void matchFrame();
+        return;
+      }
+      if (unmodified && ['ArrowUp', 'ArrowDown'].includes(e.key) &&
+        (e.target as HTMLElement)?.closest('#timeline-panel, .timeline-panel')) {
+        e.preventDefault();
+        jumpToEdit(e.key === 'ArrowDown' ? 'next' : 'previous');
         return;
       }
 
@@ -808,7 +763,7 @@ function App() {
   };
 
   const handleSeek = useCallback((time: number) => {
-    setProject(prev => ({ ...prev, currentTime: clamp(time, 0, prev.duration) }));
+    setProject(prev => ({ ...prev, currentTime: Math.max(0, Math.min(time, prev.duration)) }));
   }, []);
 
   const readVideoAudioTrack = async (blob: Blob) => {
@@ -831,7 +786,7 @@ function App() {
 
   const isTrackTypeCompatible = (track: Track, desiredType: Track['type']) => {
     if (desiredType === 'audio') return track.type === 'audio';
-    return track.type !== 'audio';
+    return track.type === 'video' || track.type === 'overlay';
   };
 
   const findAvailableTrackId = (
@@ -869,7 +824,7 @@ function App() {
     return null;
   };
 
-  const handleAddElement = async (type: ElementType, customProps?: any, overrideTrackId?: number, overrideStartTime?: number) => {
+  const handleAddElement = async (type: ElementType, customProps?: any, overrideTrackId?: number, overrideStartTime?: number, placement?: SourcePlacement) => {
     const id = crypto.randomUUID();
     const startTime = Math.max(0, overrideStartTime ?? latestProject.current.currentTime);
 
@@ -936,96 +891,103 @@ function App() {
       });
     }
 
-    saveToHistory();
-    setProject(prev => {
-      const tracksSnapshot = prev.tracks;
-      const elementsSnapshot = prev.elements;
-      const desiredTrackType: Track['type'] = type === ElementType.AUDIO ? 'audio' : 'video';
-      let trackId = findAvailableTrackId(tracksSnapshot, elementsSnapshot, desiredTrackType, startTime, duration, overrideTrackId);
-      const tracksToAdd: Track[] = [];
-
-      if (trackId === null) {
-        trackId = (tracksSnapshot.length > 0 ? Math.max(...tracksSnapshot.map(t => t.id)) : -1) + 1;
-        tracksToAdd.push(createTrackRecord(trackId, desiredTrackType));
+    const prev = latestProject.current;
+    const desiredTrackType: Track['type'] = type === ElementType.AUDIO ? 'audio' : 'video';
+    const tracksToAdd: Track[] = [];
+    const resolveDestination = (kind: Track['type'], requested: number | undefined) => {
+      if (placement && requested !== undefined) {
+        const track = prev.tracks.find(item => item.id === requested && isTrackTypeCompatible(item, kind) && !item.isLocked);
+        if (!track) throw new Error('That destination track is locked or unavailable. Choose an unlocked track.');
+        return track.id;
       }
+      const trackId = placement
+        ? prev.tracks.filter(track => !track.isLocked && isTrackTypeCompatible(track, kind)).sort((a, b) => a.id - b.id)[0]?.id
+        : findAvailableTrackId(prev.tracks, prev.elements, kind, startTime, duration, requested);
+      if (trackId != null) return trackId;
+      const id = Math.max(-1, ...prev.tracks.map(track => track.id), ...tracksToAdd.map(track => track.id)) + 1;
+      tracksToAdd.push(createTrackRecord(id, kind));
+      return id;
+    };
+    const target = desiredTrackType === 'audio' ? placement?.audioTrack : placement?.videoTrack;
+    const trackId = resolveDestination(desiredTrackType, target ?? overrideTrackId);
+    const newElements: EditorElement[] = [{
+      id,
+      type,
+      trackId,
+      name,
+      startTime,
+      duration,
+      mediaOffset,
+      x: type === ElementType.VIDEO || type === ElementType.IMAGE ? (100 - width) / 2 : 50 - (width / 2),
+      y: type === ElementType.VIDEO || type === ElementType.IMAGE ? (100 - height) / 2 : 50 - (height / 2),
+      width,
+      height,
+      rotation: 0,
+      zIndex: prev.elements.length,
+      lockAspectRatio: type === ElementType.VIDEO || type === ElementType.IMAGE,
+      props: defaultProps,
+      ...(customProps?.assetId && { assetId: customProps.assetId })
+    } as EditorElement];
 
-      const newElements: EditorElement[] = [{
-        id,
-        type,
-        trackId,
-        name,
+    if (type === ElementType.VIDEO && customProps?.src && customProps.hasAudio && placement?.audioTrack !== null) {
+      const audioTrackId = resolveDestination('audio', placement?.audioTrack);
+
+      const groupId = id;
+      newElements[0] = {
+        ...newElements[0],
+        groupId,
+        props: {
+          ...newElements[0].props,
+          isMuted: true
+        }
+      };
+
+      newElements.push({
+        id: id + '-audio',
+        type: ElementType.AUDIO,
+        trackId: audioTrackId,
+        name: `${name} (Audio)`,
         startTime,
         duration,
         mediaOffset,
-        x: type === ElementType.VIDEO || type === ElementType.IMAGE ? (100 - width) / 2 : 50 - (width / 2),
-        y: type === ElementType.VIDEO || type === ElementType.IMAGE ? (100 - height) / 2 : 50 - (height / 2),
-        width,
-        height,
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
         rotation: 0,
-        zIndex: prev.elements.length,
-        lockAspectRatio: type === ElementType.VIDEO || type === ElementType.IMAGE,
-        props: defaultProps,
+        zIndex: prev.elements.length + 1,
+        groupId,
+        props: {
+          src: customProps.src,
+          sourceDuration: defaultProps.sourceDuration,
+          volume: 1,
+          isMuted: false
+        },
         ...(customProps?.assetId && { assetId: customProps.assetId })
-      } as EditorElement];
+      });
+    }
 
-      if (type === ElementType.VIDEO && customProps?.src && customProps.hasAudio) {
-        let audioTrackId = findAvailableTrackId(
-          [...tracksSnapshot, ...tracksToAdd],
-          [...elementsSnapshot, ...newElements],
-          'audio',
-          startTime,
-          duration
-        );
-
-        if (audioTrackId === null) {
-          audioTrackId = ([...tracksSnapshot, ...tracksToAdd].length > 0 ? Math.max(...[...tracksSnapshot, ...tracksToAdd].map(t => t.id)) : -1) + 1;
-          tracksToAdd.push(createTrackRecord(audioTrackId, 'audio'));
-        }
-
-        const groupId = id;
-        newElements[0] = {
-          ...newElements[0],
-          groupId,
-          props: {
-            ...newElements[0].props,
-            isMuted: true
-          }
-        };
-
-        newElements.push({
-          id: id + '-audio',
-          type: ElementType.AUDIO,
-          trackId: audioTrackId,
-          name: `${name} (Audio)`,
-          startTime,
-          duration,
-          mediaOffset,
-          x: 0,
-          y: 0,
-          width: 0,
-          height: 0,
-          rotation: 0,
-          zIndex: prev.elements.length + 1,
-          groupId,
-          props: {
-            src: customProps.src,
-            sourceDuration: defaultProps.sourceDuration,
-            volume: 1,
-            isMuted: false
-          },
-          ...(customProps?.assetId && { assetId: customProps.assetId })
-        });
-      }
-
-      return {
-        ...prev,
-        tracks: tracksToAdd.length > 0 ? normalizeTrackTypes([...prev.tracks, ...tracksToAdd].sort((a, b) => a.id - b.id)) : prev.tracks,
-        duration: Math.max(prev.duration, startTime + duration),
-        elements: [...prev.elements, ...newElements],
-        selectedElementId: newElements[0].id,
-        selectedElementIds: newElements.map(element => element.id)
-      };
-    });
+    if (type === ElementType.VIDEO && placement?.audioTrack === null) newElements[0].props = { ...defaultProps, isMuted: true };
+    const end = startTime + duration;
+    const existing = placement
+      ? editSequenceRange(prev.elements, prev.tracks, { start: startTime, end }, placement.mode,
+        new Set(newElements.map(element => element.trackId)))
+      : prev.elements;
+    if (!existing) throw new Error('The edit would touch a clip linked to a locked track.');
+    const elements = [...existing, ...newElements];
+    saveToHistory();
+    const updates = {
+      tracks: tracksToAdd.length ? normalizeTrackTypes([...prev.tracks, ...tracksToAdd].sort((a, b) => a.id - b.id)) : prev.tracks,
+      duration: Math.max(prev.duration, timelineEnd(elements)),
+      elements,
+      markers: placement?.mode === 'insert'
+        ? prev.markers.map(marker => marker.time >= startTime ? { ...marker, time: marker.time + duration } : marker)
+        : prev.markers,
+      selectedElementId: newElements[0].id,
+      selectedElementIds: newElements.map(element => element.id)
+    };
+    latestProject.current = { ...prev, ...updates };
+    setProject(current => ({ ...current, ...updates }));
   };
 
   const getAssetMetadata = (asset: MediaAsset) => {
@@ -1045,7 +1007,7 @@ function App() {
     return metadata;
   };
 
-  const handleAddAssetToTrack = async (assetId: string, trackId?: number, time = latestProject.current.currentTime, range?: SourceRange) => {
+  const handleAddAssetToTrack = async (assetId: string, trackId?: number, time = latestProject.current.currentTime, range?: SourceRange, placement?: SourcePlacement) => {
     const generation = timelineGeneration.current;
     const pending = pendingAssets.current;
     pending.set(assetId, (pending.get(assetId) ?? 0) + 1);
@@ -1058,7 +1020,13 @@ function App() {
       if (range && (!metadata.duration || range.start < 0 || range.start >= Math.min(metadata.duration, range.end))) {
         throw new Error('Set a source range with the out point after the in point.');
       }
-      await handleAddElement(asset.type, { src, metadata, hasAudio: metadata.hasAudio, range, name: asset.name, assetId }, trackId, time);
+      const audioOnly = asset.type === ElementType.VIDEO && placement?.videoTrack === null;
+      if (placement && (asset.type === ElementType.AUDIO || audioOnly) && placement.audioTrack === null) {
+        throw new Error('Choose an audio destination track.');
+      }
+      if (audioOnly && !metadata.hasAudio) throw new Error('This source has no audio track.');
+      await handleAddElement(audioOnly ? ElementType.AUDIO : asset.type,
+        { src, metadata, hasAudio: metadata.hasAudio, range, name: asset.name, assetId }, trackId, time, placement);
       return true;
     } catch (error) {
       alert(error instanceof Error ? error.message : 'Could not add media to the timeline.');
@@ -1070,20 +1038,117 @@ function App() {
     }
   };
 
-  const handleInsertSource = async (clip: SourceClip, range?: SourceRange) => {
-    if (clip.assetId && await handleAddAssetToTrack(clip.assetId, undefined, latestProject.current.currentTime, range) && isMobile) {
+  const handleInsertSource = async (clip: SourceClip, range: SourceRange | undefined, placement: SourcePlacement) => {
+    if (clip.assetId && await handleAddAssetToTrack(clip.assetId, undefined, latestProject.current.currentTime, range, placement) && isMobile) {
       setFloatingPanel(null);
       setActiveMobileTab('timeline');
     }
   };
 
-  const handlePreviewAsset = (asset: MediaAsset) => {
-    setSourceClip({ src: getAssetUrl(asset), assetId: asset.id, name: asset.name, type: asset.type });
+  const handlePreviewAsset = (asset: MediaAsset, cue?: SourceClip["cue"]) => {
+    setSourceClip({ src: getAssetUrl(asset), assetId: asset.id, name: asset.name, type: asset.type, cue });
     if (isMobile) setFloatingPanel('source');
-    else setActiveRightTab('source');
-    void getAssetMetadata(asset).then(({ duration }) => {
-      setSourceClip(clip => clip?.assetId === asset.id ? { ...clip, duration } : clip);
+    void getAssetMetadata(asset).then(({ duration, hasAudio }) => {
+      setSourceClip(clip => clip?.assetId === asset.id ? { ...clip, duration, hasAudio } : clip);
     }).catch(() => {});
+  };
+
+  const frameAtPlayhead = (() => {
+    const at = project.currentTime;
+    const candidates = project.elements.filter(clip => clip.assetId &&
+      clip.startTime <= at && clip.startTime + clip.duration > at &&
+      project.tracks.find(track => track.id === clip.trackId)?.isVisible !== false);
+    return candidates.filter(clip => clip.type !== ElementType.AUDIO).sort(renderOrder).at(-1) ??
+      candidates.sort(renderOrder).at(-1);
+  })();
+
+  async function matchFrame() {
+    if (!frameAtPlayhead?.assetId) return;
+    try {
+      const media = await getAssetById(frameAtPlayhead.assetId);
+      if (!media) throw new Error('The source media is unavailable.');
+      handlePreviewAsset(media, { time: sourceTimeAt(frameAtPlayhead, project.currentTime) });
+      if (!isMobile) document.querySelector<HTMLElement>('#source-panel .source-monitor')?.focus();
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Could not match the source frame.');
+    }
+  }
+
+  const markedRange: EditRange | undefined = sequenceMarks.in !== undefined && sequenceMarks.out !== undefined &&
+    sequenceMarks.out > sequenceMarks.in ? { start: sequenceMarks.in, end: sequenceMarks.out } : undefined;
+
+  function markSequence(edge: 'in' | 'out') {
+    const time = Math.max(0, Math.min(sequenceEnd, latestProject.current.currentTime));
+    setSequenceMarks(previous => {
+      if (edge === 'in' && previous.out !== undefined && time >= previous.out) return { in: time };
+      if (edge === 'out' && previous.in !== undefined && time <= previous.in) return { out: time };
+      return { ...previous, [edge]: time };
+    });
+  }
+
+  function editMarkedSequence(mode: 'lift' | 'extract') {
+    if (!markedRange) return;
+    const elements = editSequenceRange(project.elements, project.tracks, markedRange, mode);
+    if (!elements || elements.length === project.elements.length &&
+      elements.every((clip, index) => clip === project.elements[index])) return;
+    const { start, end } = markedRange;
+    saveToHistory();
+    setProject(prev => ({
+      ...prev, elements, duration: Math.max(INITIAL_DURATION, timelineEnd(elements)), currentTime: start, isPlaying: false,
+      selectedElementId: null, selectedElementIds: [],
+      markers: mode === 'extract' ? prev.markers.filter(marker => marker.time < start || marker.time >= end)
+        .map(marker => marker.time < end ? marker : { ...marker, time: marker.time - end + start }) : prev.markers
+    }));
+    setSequenceMarks({});
+  }
+
+  function jumpToEdit(direction: 'previous' | 'next') {
+    const time = project.currentTime;
+    const positions = [0, sequenceEnd, ...project.elements.flatMap(clip => [clip.startTime, clip.startTime + clip.duration])];
+    const next = direction === 'next' ? Math.min(...positions.filter(position => position > time + 0.001)) :
+      Math.max(...positions.filter(position => position < time - 0.001));
+    if (Number.isFinite(next)) handleSeek(next);
+  }
+
+  const addCaptionCues = (cues: CaptionCue[], name: string, existingTrackId?: number) => {
+    const current = latestProject.current;
+    const existing = current.tracks.find(track => track.id === existingTrackId && track.type === 'caption');
+    if (existing?.isLocked || !cues.length) return;
+    const id = existing?.id ?? Math.max(-1, ...current.tracks.map(track => track.id)) + 1;
+    const track: Track = existing ?? { id, name, type: 'caption', isVisible: true, isLocked: false };
+    const added: EditorElement[] = cues.map(cue => ({
+      id: crypto.randomUUID(), type: ElementType.TEXT, trackId: id,
+      name: cue.text.split('\n')[0].slice(0, 45),
+      startTime: cue.start, duration: cue.end - cue.start, mediaOffset: 0,
+      x: 8, y: 83, width: 84, height: 12, rotation: 0, zIndex: 0,
+      props: { isCaption: true, text: cue.text, color: '#ffffff', backgroundColor: '#000000b3', fontSize: 44, fontWeight: 600 }
+    }));
+    saveToHistory();
+    const elements = [...current.elements, ...added];
+    setProject(prev => ({
+      ...prev, elements, tracks: existing ? prev.tracks : [...prev.tracks, track],
+      duration: Math.max(prev.duration, timelineEnd(elements)), selectedElementId: added[0].id, selectedElementIds: [added[0].id]
+    }));
+  };
+
+  const addCaptionAtPlayhead = (trackId?: number) => {
+    const start = project.currentTime;
+    const captions = project.elements.filter(clip => clip.trackId === trackId && clip.props.isCaption);
+    const existing = captions.find(clip => clip.startTime <= start && clip.startTime + clip.duration > start);
+    if (existing) {
+      selectCaption(existing);
+      return;
+    }
+    const end = Math.min(start + 2, ...captions.filter(clip => clip.startTime > start).map(clip => clip.startTime));
+    addCaptionCues([{ start, end, text: 'New caption' }], 'Captions', trackId);
+    if (!isMobile) showProperties();
+  };
+
+  const selectCaption = (clip: EditorElement) => {
+    handleSelectElement(clip.id);
+    handleSeek(clip.startTime);
+    if (isMobile) setFloatingPanel(null);
+    showProperties();
   };
 
   const handleRemovedAsset = (assetId: string) => {
@@ -1466,6 +1531,7 @@ function App() {
       selectedElementId: null, selectedElementIds: [], currentTime: 0, duration: INITIAL_DURATION, isPlaying: false }));
     setPreviewAspectRatio('16:9');
     setSourceClip(null);
+    setSequenceMarks({});
     setFloatingPanel(null);
   };
 
@@ -1492,6 +1558,7 @@ function App() {
       }));
       setPreviewAspectRatio(loaded.aspectRatio ?? '16:9');
       setSourceClip(null);
+      setSequenceMarks({});
       setMediaVersion(version => version + 1);
     } catch (error) {
       alert(error instanceof Error ? error.message : 'Failed to open project.');
@@ -1510,16 +1577,31 @@ function App() {
   const selectedElement = project.elements.find(el => el.id === project.selectedElementId) || null;
 
   const effectTarget = selectedElement && editableSelection.some(clip => clip.id === selectedElement.id) ? selectedElement : null;
-  const showProperties = () => { setActiveRightTab('properties'); if (isMobile) setActiveMobileTab('properties'); };
+  const showProperties = () => { setInspectorTab('properties'); if (isMobile) setActiveMobileTab('properties'); };
   const fitTimeline = () => {
     const width = document.querySelector('.timeline-panel')?.clientWidth || window.innerWidth;
     const end = Math.max(1, ...project.elements.map(clip => clip.startTime + clip.duration));
     setPixelsPerSecond(Math.max(0.01, Math.min(2000, (width - (isMobile ? 156 : TIMELINE_TRACK_HEADER_WIDTH) - 40) / end)));
   };
-  const resetWorkspace = () => {
-    setLeftPanelWidth(340); setTimelineHeight(Math.min(340, Math.max(180, window.innerHeight * 0.38)));
-    setActiveRightTab('source'); setActiveLeftBottomTab('project'); setActiveMobileTab('timeline'); setToolMode('pointer');
+  const changeWorkspace = (mode: WorkspaceMode) => {
+    setWorkspaceMode(mode);
+    setWorkspaceOverrides({});
+    setInspectorTab(WORKSPACE_PRESETS[mode].inspector);
+    if (mode === 'edit') setActiveLeftBottomTab('project');
   };
+  const resetWorkspace = () => {
+    changeWorkspace('edit');
+    setActiveMobileTab('timeline');
+    setToolMode('pointer');
+  };
+  const showMixer = () => isMobile ? setFloatingPanel('audio') : setInspectorTab('mixer');
+  const showSource = () => {
+    if (isMobile) setFloatingPanel('source');
+    else document.querySelector<HTMLElement>('#source-panel .source-monitor')?.focus();
+  };
+  const mixerTracks = useMemo(() => project.tracks.filter(track => track.type === 'audio' ||
+    project.elements.some(clip => clip.trackId === track.id && clip.type === ElementType.VIDEO &&
+    !clip.props.isMuted && clip.props.hasSourceAudio !== false)), [project.tracks, project.elements]);
   const commandMenus: EditorMenus = {
     Edit: [
       { label: 'Undo', shortcut: '⌘/Ctrl Z', action: handleUndo, disabled: !historyManager.canUndo() },
@@ -1529,8 +1611,7 @@ function App() {
       { label: 'Paste', shortcut: '⌘/Ctrl V', action: () => handlePasteSelection(), disabled: !clipboardClips.length },
       { label: 'Paste insert', shortcut: '⇧ ⌘/Ctrl V', action: () => handlePasteSelection(true), disabled: !clipboardClips.length },
       { label: 'Select all', shortcut: '⌘/Ctrl A', action: handleSelectAll, disabled: !project.elements.length },
-      { label: 'Deselect all', shortcut: '⇧ ⌘/Ctrl A', action: handleDeselectAll, disabled: !selection.length },
-      { label: 'Keyboard shortcuts', action: () => setShowKeyboardShortcuts(true) }
+      { label: 'Deselect all', shortcut: '⇧ ⌘/Ctrl A', action: handleDeselectAll, disabled: !selection.length }
     ],
     Clip: [
       { label: 'Rename…', action: () => { setRenameValue(selectedElement?.name || ''); setFloatingPanel('rename'); }, disabled: !selectedElement || !editableSelection.some(clip => clip.id === selectedElement.id) },
@@ -1538,6 +1619,7 @@ function App() {
       { label: 'Delete', shortcut: 'Delete', action: () => handleDeleteSelection(), disabled: !editableSelection.length },
       { label: 'Ripple delete', shortcut: '⇧ Delete', action: () => handleDeleteSelection(true), disabled: !canRippleDelete(project.elements, editableSelection) },
       { label: 'Split at playhead', shortcut: '⌘/Ctrl K', action: handleSplit, disabled: !canSplit },
+      { label: 'Match source frame', shortcut: 'F', action: matchFrame, disabled: !frameAtPlayhead },
       { label: 'Speed and duration controls', action: showProperties, disabled: !selectedElement },
       { label: 'Group clips', action: () => handleGroupElements(editableSelection.map(clip => clip.id)), disabled: editableSelection.length < 2 },
       { label: 'Ungroup clips', action: () => { saveToHistory(); setProject(prev => ({ ...prev, elements: prev.elements.map(clip => editableSelection.some(selected => selected.id === clip.id) ? { ...clip, groupId: undefined } : clip) })); }, disabled: !editableSelection.some(clip => clip.groupId) }
@@ -1547,7 +1629,12 @@ function App() {
       { label: 'Add audio track', action: () => { saveToHistory(); setProject(prev => ({ ...prev, tracks: normalizeTrackTypes([...prev.tracks, createTrackRecord(Math.max(-1, ...prev.tracks.map(track => track.id)) + 1, 'audio')]) })); } },
       { label: 'Delete selected clip’s track', action: () => selectedElement && handleDeleteTrack(selectedElement.trackId), disabled: !selectedElement || project.tracks.length <= 1 || !!project.tracks.find(track => track.id === selectedElement?.trackId)?.isLocked },
       { label: 'Snap in timeline', checked: snapEnabled, action: () => setSnapEnabled(value => !value) },
-      { label: 'Close gaps', action: handleCloseGaps, disabled: !sequenceGaps().length }
+      { label: 'Close gaps', action: handleCloseGaps, disabled: !sequenceGaps().length },
+      { label: 'Mark sequence in', shortcut: 'I', action: () => markSequence('in'), disabled: !sequenceEnd },
+      { label: 'Mark sequence out', shortcut: 'O', action: () => markSequence('out'), disabled: !sequenceEnd },
+      { label: 'Clear sequence marks', action: () => setSequenceMarks({}), disabled: sequenceMarks.in === undefined && sequenceMarks.out === undefined },
+      { label: 'Lift marked range', shortcut: ';', action: () => editMarkedSequence('lift'), disabled: !markedRange },
+      { label: 'Extract marked range', shortcut: "'", action: () => editMarkedSequence('extract'), disabled: !markedRange }
     ],
     Markers: [
       { label: 'Add marker', shortcut: 'M', action: () => handleAddMarker(project.currentTime) },
@@ -1558,7 +1645,8 @@ function App() {
     Graphics: [
       { label: 'New text layer', action: () => { void handleAddElement(ElementType.TEXT); } },
       { label: 'New shape layer', action: () => { void handleAddElement(ElementType.SHAPE); } },
-      { label: 'New adjustment layer', action: () => { void handleAddElement(ElementType.ADJUSTMENT); } }
+      { label: 'New adjustment layer', action: () => { void handleAddElement(ElementType.ADJUSTMENT); } },
+      { label: 'Captions', action: () => isMobile ? setFloatingPanel('captions') : setActiveLeftBottomTab('captions') }
     ],
     View: [
       { label: 'Zoom timeline in', action: () => setPixelsPerSecond(value => Math.min(2000, value * 1.2)) },
@@ -1566,16 +1654,80 @@ function App() {
       { label: 'Fit sequence in timeline', action: fitTimeline }
     ],
     Window: [
-      { label: 'Source monitor', action: () => isMobile ? setFloatingPanel('source') : setActiveRightTab('source') },
+      { label: 'Source monitor', action: showSource },
       { label: 'Project', action: () => { setActiveLeftBottomTab('project'); if (isMobile) setActiveMobileTab('assets'); } },
       { label: 'Effects', action: () => isMobile ? setFloatingPanel('effects') : setActiveLeftBottomTab('effects') },
       { label: 'Effect controls', action: showProperties },
-      { label: 'Color', action: () => { setActiveRightTab('color'); if (isMobile) setActiveMobileTab('properties'); } },
-      { label: 'Audio mixer', action: () => setFloatingPanel('audio') },
+      { label: 'Color', action: () => { setInspectorTab('color'); if (isMobile) setActiveMobileTab('properties'); } },
+      { label: 'Audio mixer', action: showMixer },
       { label: 'Reset workspace', action: resetWorkspace }
     ],
     Help: [{ label: 'Keyboard shortcuts', action: () => setShowKeyboardShortcuts(true) }]
   };
+
+  const preview = (
+    <VideoPreview
+      tracks={project.tracks}
+      currentTime={project.currentTime}
+      isPlaying={project.isPlaying}
+      elements={project.elements}
+      selectedElementId={project.selectedElementId}
+      onSelectElement={handleSelectElement}
+      onUpdateElement={handleUpdateElement}
+      onTimeUpdate={handleSeek}
+      togglePlay={togglePlay}
+      aspectRatio={previewAspectRatio}
+      onAspectRatioChange={applyPreviewAspectRatio}
+      onResetSelectedMediaToFrame={resetSelectedMediaToFrame}
+      duration={sequenceEnd}
+      onAudioLevels={setAudioLevels}
+    />
+  );
+  const timeline = (
+    <Timeline
+      trackHeaderWidth={isMobile ? 156 : undefined}
+      tracks={project.tracks}
+      elements={project.elements}
+      currentTime={project.currentTime}
+      duration={project.duration}
+      onSeek={handleSeek}
+      onSelectElement={handleSelectElement}
+      onToggleSelectElement={handleToggleSelectElement}
+      selectedElementId={project.selectedElementId}
+      selectedElementIds={project.selectedElementIds}
+      onEditClips={handleTimelineEdit}
+      onSelectClips={handleSelectClips}
+      pixelsPerSecond={pixelsPerSecond}
+      setPixelsPerSecond={setPixelsPerSecond}
+      onAddAsset={handleAddAssetToTrack}
+      onDeleteTrack={handleDeleteTrack}
+      onUpdateTrack={handleUpdateTrack}
+      snapEnabled={snapEnabled}
+      onToggleSnap={() => setSnapEnabled(!snapEnabled)}
+      onCloseGaps={handleCloseGaps}
+      onCloseGap={handleCloseGap}
+      markers={project.markers}
+      onAddMarker={handleAddMarker}
+      onUpdateMarker={handleUpdateMarker}
+      onDeleteMarker={handleDeleteMarker}
+      toolMode={toolMode}
+      sequenceMarks={sequenceMarks}
+      onSplitElement={handleSplitElement}
+    />
+  );
+  const captionsPanel = (
+    <CaptionsPanel tracks={project.tracks} elements={project.elements} selectedId={project.selectedElementId}
+      onImport={(cues, name) => addCaptionCues(cues, name.replace(/\.srt$/i, '') || 'Captions')}
+      onAdd={addCaptionAtPlayhead} onSelect={selectCaption} />
+  );
+  const inspector = inspectorTab === 'mixer' ? (
+    <AudioMixerPanel levels={audioLevels} tracks={mixerTracks} onUpdateTrack={handleUpdateTrack} />
+  ) : inspectorTab === 'color' ? (
+    <ColorPanel element={effectTarget} onUpdate={handlePropertyUpdate} />
+  ) : (
+    <PropertiesPanel element={effectTarget} onUpdate={handlePropertyUpdate} onDelete={handleDeleteElement}
+      onSplitAudio={handleSplitAudio} frameAspectRatio={previewAspectRatio} />
+  );
 
   if (isRestoring) return (
     <main className="editor-shell grid place-items-center bg-pp-darkest text-pp-text">
@@ -1584,7 +1736,7 @@ function App() {
   );
 
   return (
-    <div ref={appRef} className="editor-shell flex flex-col overflow-hidden bg-pp-darkest text-pp-text">
+    <div className="editor-shell flex flex-col overflow-hidden bg-pp-darkest text-pp-text">
       <div className="sr-only" role="status" aria-label="Project autosave">{storageStatus === 'saving' ? 'Saving project' : storageStatus === 'saved' ? 'Project saved locally' : 'Autosave failed'}</div>
       {storageStatus === 'error' && <div role="alert" className="bg-red-950 px-3 py-2 text-sm text-red-100">Project autosave failed. {storageError}</div>}
       <MenuBar
@@ -1594,14 +1746,11 @@ function App() {
         onLoad={handleLoadProject}
         onExport={() => handleExport()}
         onExportAudio={handleExportAudio}
-        onShowShortcuts={() => setShowKeyboardShortcuts(true)}
-        onUndo={handleUndo}
-        onRedo={handleRedo}
         onOpenSettings={() => setIsSettingsOpen(true)}
         onToggleTheme={toggleTheme}
         isDarkMode={isDarkMode}
-        activeWorkspace={activeRightTab}
-        onWorkspaceChange={setActiveRightTab}
+        activeWorkspace={workspaceMode}
+        onWorkspaceChange={changeWorkspace}
       />
 
       {isMobile ? (
@@ -1622,7 +1771,7 @@ function App() {
               <FolderOpenIcon /> Media
             </button>
             <button
-              role="tab" aria-selected={activeMobileTab === 'properties'} aria-controls="compact-panel" onClick={() => { setActiveMobileTab('properties'); setActiveRightTab('properties'); }}
+              role="tab" aria-selected={activeMobileTab === 'properties'} aria-controls="compact-panel" onClick={() => { setActiveMobileTab('properties'); setInspectorTab('properties'); }}
               className={`flex-1 text-[11px] font-medium transition-colors ${activeMobileTab === 'properties' ? 'text-pp-accent border-b-2 border-pp-accent' : 'text-pp-text-dim'}`}
             >
               <LayersIcon /> Properties
@@ -1631,22 +1780,7 @@ function App() {
 
           {/* Mobile Preview */}
           <div className="compact-preview h-[40vh] shrink-0 border-b border-black/30 flex flex-col bg-pp-darkest relative min-w-0">
-            <VideoPreview
-              tracks={project.tracks}
-              currentTime={project.currentTime}
-              isPlaying={project.isPlaying}
-              elements={project.elements}
-              selectedElementId={project.selectedElementId}
-              onSelectElement={handleSelectElement}
-              onUpdateElement={handleUpdateElement}
-              onTimeUpdate={handleSeek}
-              togglePlay={togglePlay}
-              aspectRatio={previewAspectRatio}
-              onAspectRatioChange={applyPreviewAspectRatio}
-              onResetSelectedMediaToFrame={resetSelectedMediaToFrame}
-              duration={sequenceEnd}
-              onAudioLevels={setAudioLevels}
-            />
+            {preview}
           </div>
 
           <div className="compact-tools" aria-label="Quick editing actions">
@@ -1662,7 +1796,6 @@ function App() {
                 {...assetPanelProps}
                 onAddElement={(type, props) => { void handleAddElement(type, props); setActiveMobileTab('timeline'); }}
                 onAddAsset={async id => { if (await handleAddAssetToTrack(id)) setActiveMobileTab('timeline'); }}
-                panelWidth={window.innerWidth}
               />
             </div>
           )}
@@ -1671,266 +1804,105 @@ function App() {
             <div id="compact-panel" role="tabpanel" aria-label="Properties" className="compact-panel flex flex-1 flex-col overflow-hidden bg-pp-dark">
               <div className="panel-heading h-[28px] border-b border-black/30 bg-pp-medium flex items-center px-2 space-x-1 flex-shrink-0">
                 <button type="button"
-                  onClick={() => setActiveRightTab('properties')}
-                  className={`pp-panel-tab ${activeRightTab === 'properties' ? 'active' : ''}`}
+                  onClick={() => setInspectorTab('properties')}
+                  className={`pp-panel-tab ${inspectorTab === 'properties' ? 'active' : ''}`}
                 >
                   Properties
                 </button>
                 <button type="button"
-                  onClick={() => setActiveRightTab('color')}
-                  className={`pp-panel-tab ${activeRightTab === 'color' ? 'active' : ''}`}
+                  onClick={() => setInspectorTab('color')}
+                  className={`pp-panel-tab ${inspectorTab === 'color' ? 'active' : ''}`}
                 >
                   Color
                 </button>
               </div>
               <div className="flex-1 overflow-y-auto">
-                {activeRightTab === 'properties' ? (
-                  <PropertiesPanel
-                    element={effectTarget}
-                    onUpdate={handlePropertyUpdate}
-                    onDelete={handleDeleteElement}
-                    onSplitAudio={handleSplitAudio}
-                    frameAspectRatio={previewAspectRatio}
-                  />
-                ) : (
-                  <ColorPanel
-                    element={effectTarget}
-                    onUpdate={handlePropertyUpdate}
-                  />
-                )}
+                {inspector}
               </div>
             </div>
           )}
 
           {activeMobileTab === 'timeline' && (
             <div id="compact-panel" role="tabpanel" aria-label="Timeline" className="compact-panel flex-1 w-full bg-pp-darkest relative">
-              <Timeline
-                trackHeaderWidth={156}
-                tracks={project.tracks}
-                elements={project.elements}
-                currentTime={project.currentTime}
-                duration={project.duration}
-                onSeek={handleSeek}
-                onSelectElement={handleSelectElement}
-                onToggleSelectElement={handleToggleSelectElement}
-                selectedElementId={project.selectedElementId}
-                selectedElementIds={project.selectedElementIds}
-                onEditClips={handleTimelineEdit}
-                onSelectClips={handleSelectClips}
-                pixelsPerSecond={pixelsPerSecond}
-                setPixelsPerSecond={setPixelsPerSecond}
-                onAddAsset={handleAddAssetToTrack}
-                onDeleteTrack={handleDeleteTrack}
-                onUpdateTrack={handleUpdateTrack}
-                snapEnabled={snapEnabled}
-                onToggleSnap={() => setSnapEnabled(!snapEnabled)}
-                onCloseGaps={handleCloseGaps}
-                onCloseGap={handleCloseGap}
-                markers={project.markers}
-                onAddMarker={handleAddMarker}
-                onUpdateMarker={handleUpdateMarker}
-                onDeleteMarker={handleDeleteMarker}
-                toolMode={toolMode}
-                onSplitElement={handleSplitElement}
-              />
+              {timeline}
             </div>
           )}
         </div>
       ) : (
-        /* ========================= DESKTOP LAYOUT - PREMIERE PRO ========================= */
-        <div className="desktop-editor flex flex-1 flex-col overflow-hidden bg-black p-[2px] gap-[3px]">
-          {/* Upper workspace: Tools + Panels + Monitors */}
-          <div ref={desktopWorkspaceRef} className="workspace-rows flex flex-1 flex-col overflow-hidden gap-[3px]">
-            {/* Top Row: Source Monitor + Program Monitor */}
-            <div className="workspace-top relative flex overflow-hidden w-full gap-[2px]" style={{ flex: '1 1 55%', minHeight: 0 }}>
-              {/* Top Left: Source Monitor Area (Effect Controls, Lumetri Color) */}
-              <div
-                className="editor-panel flex-none flex flex-col overflow-hidden bg-pp-dark relative"
-                style={{ width: `${leftPanelWidth}px` }}
-              >
-                {/* Panel tabs */}
-                <div className="panel-heading h-[28px] bg-pp-medium flex items-center px-2 space-x-1 flex-shrink-0 border-b border-black/30">
-                  <button type="button"
-                    onClick={() => setActiveRightTab('source')}
-                    className={`pp-panel-tab ${activeRightTab === 'source' ? 'active' : ''}`}
-                  >
-                    Source
-                  </button>
-                  <button type="button"
-                    onClick={() => setActiveRightTab('properties')}
-                    className={`pp-panel-tab ${activeRightTab === 'properties' ? 'active' : ''}`}
-                  >
-                    Properties
-                  </button>
-                  <button type="button"
-                    onClick={() => setActiveRightTab('color')}
-                    className={`pp-panel-tab ${activeRightTab === 'color' ? 'active' : ''}`}
-                  >
-                    Color
-                  </button>
-                </div>
+        <div ref={desktopWorkspaceRef} className="desktop-workspace" data-workspace={workspaceMode}
+          style={{ gridTemplateColumns: `${libraryWidth}px minmax(0, 1fr) ${inspectorWidth}px`, gridTemplateRows: `minmax(0, 1fr) 8px ${timelineHeight}px` }}>
+          <section id="source-panel" aria-labelledby="source-heading" tabIndex={-1} className="editor-panel dock dock-source">
+            <div className="dock-heading"><h2 id="source-heading">Source Monitor</h2></div>
+            <div className="dock-body"><SourceMonitorPanel clip={sourceClip} tracks={project.tracks} onInsertToTimeline={handleInsertSource} /></div>
+          </section>
 
-                <div className={`flex-1 ${activeRightTab === 'source' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'}`}>
-                  {activeRightTab === 'source' ? (
-                    <SourceMonitorPanel
-                      clip={sourceClip}
-                      onInsertToTimeline={handleInsertSource}
-                    />
-                  ) : activeRightTab === 'properties' ? (
-                    <PropertiesPanel
-                      element={effectTarget}
-                      onUpdate={handlePropertyUpdate}
-                      onDelete={handleDeleteElement}
-                      onSplitAudio={handleSplitAudio}
-                      frameAspectRatio={previewAspectRatio}
-                    />
-                  ) : (
-                    <ColorPanel
-                      element={effectTarget}
-                      onUpdate={handlePropertyUpdate}
-                    />
-                  )}
-                </div>
-              </div>
-              <div
-                className="workspace-column-resizer cursor-ew-resize z-30 pp-resize-handle"
-                style={{ left: `${leftPanelWidth}px` }}
-                onMouseDown={() => setIsResizingTopLeft(true)}
-                data-tip="Resize source and project panels"
-              />
-
-              {/* Top Right: Program Monitor */}
-              <div className="editor-panel min-w-0 flex-1 flex flex-col bg-pp-darkest relative">
-                {/* Program Monitor tab */}
-                <div className="panel-heading h-[28px] bg-pp-medium flex items-center px-2 flex-shrink-0 border-b border-black/30">
-                  <div className="pp-panel-tab active">Program Monitor</div>
-                </div>
-                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-                  <VideoPreview
-                    tracks={project.tracks}
-                    currentTime={project.currentTime}
-                    isPlaying={project.isPlaying}
-                    elements={project.elements}
-                    selectedElementId={project.selectedElementId}
-                    onSelectElement={handleSelectElement}
-                    onUpdateElement={handleUpdateElement}
-                    onTimeUpdate={handleSeek}
-                    togglePlay={togglePlay}
-                    aspectRatio={previewAspectRatio}
-                    onAspectRatioChange={applyPreviewAspectRatio}
-                    onResetSelectedMediaToFrame={resetSelectedMediaToFrame}
-                    duration={sequenceEnd}
-                    onAudioLevels={setAudioLevels}
-                  />
-                </div>
+          <section id="program-panel" aria-labelledby="program-heading" tabIndex={-1} className="editor-panel dock dock-program">
+            <div className="dock-heading program-heading">
+              <h2 id="program-heading">Program Monitor</h2>
+              <div className="program-range-actions" role="group" aria-label="Sequence range">
+                <button type="button" aria-label="Mark sequence in" data-tip="Mark sequence in (I)" disabled={!sequenceEnd}
+                  onClick={() => markSequence('in')}>In</button>
+                <button type="button" aria-label="Mark sequence out" data-tip="Mark sequence out (O)" disabled={!sequenceEnd}
+                  onClick={() => markSequence('out')}>Out</button>
+                {!!markedRange && <>
+                  <button type="button" aria-label="Lift marked range" onClick={() => editMarkedSequence('lift')}>Lift</button>
+                  <button type="button" aria-label="Extract marked range" onClick={() => editMarkedSequence('extract')}>Extract</button>
+                </>}
               </div>
             </div>
+            <div className="dock-body">{preview}</div>
+          </section>
 
-            {/* Bottom Row: Project + Tools + Timeline + Audio Meters */}
-            <div className="workspace-bottom flex overflow-hidden gap-[2px] flex-shrink-0" style={{ height: `${timelineHeight}px` }}>
-
-              {/* Bottom Left: Project Bin / Effects */}
-              <div
-                className="editor-panel flex-none flex flex-col bg-pp-dark min-h-0 relative"
-                style={{ width: `${leftPanelWidth}px` }}
-              >
-                {/* Panel tabs */}
-                <div className="panel-heading h-[28px] bg-pp-medium flex items-center px-2 space-x-1 flex-shrink-0 border-b border-black/30 overflow-x-auto no-scrollbar">
-                  <button type="button"
-                    onClick={() => setActiveLeftBottomTab('project')}
-                    className={`pp-panel-tab ${activeLeftBottomTab === 'project' ? 'active' : ''}`}
-                  >
-                    Project
-                  </button>
-                  <button type="button"
-                    onClick={() => setActiveLeftBottomTab('effects')}
-                    className={`pp-panel-tab ${activeLeftBottomTab === 'effects' ? 'active' : ''}`}
-                  >
-                    Effects
-                  </button>
-                </div>
-                <div className="flex-1 overflow-hidden">
-                  {activeLeftBottomTab === 'project' ? (
-                    <AssetsPanel
-                      {...assetPanelProps}
-                      onAddAsset={handleAddAssetToTrack}
-                      panelWidth={leftPanelWidth}
-                    />
-                  ) : (
-                    <EffectsPanel element={effectTarget} onApply={handlePropertyUpdate} />
-                  )}
-                </div>
-              </div>
-
-              <div
-                className="workspace-column-resizer z-40 cursor-ew-resize pp-resize-handle"
-                style={{ left: `${leftPanelWidth}px` }}
-                onMouseDown={() => setIsResizingBottomLeft(true)}
-                data-tip="Resize project bin"
-              />
-
-              {/* Tools Panel */}
-              <ToolsPanel
-                activeTool={toolMode}
-                onToolChange={setToolMode}
-                onAddText={() => { void handleAddElement(ElementType.TEXT); showProperties(); }}
-              />
-
-              {/* Timeline resize handle */}
-              <div
-                className="workspace-row-resizer absolute left-0 right-0 cursor-ns-resize z-50 pp-resize-handle group"
-                onMouseDown={() => setIsResizingTimeline(true)}
-              >
-                <div className="absolute left-1/2 top-0 -translate-x-1/2 w-16 h-[3px] rounded-full bg-pp-border group-hover:bg-pp-accent transition-colors" />
-              </div>
-
-              {/* Timeline */}
-              <div className="editor-panel flex-1 min-w-0">
-                <Timeline
-                  tracks={project.tracks}
-                  elements={project.elements}
-                  currentTime={project.currentTime}
-                  duration={project.duration}
-                  onSeek={handleSeek}
-                  onSelectElement={handleSelectElement}
-                  onToggleSelectElement={handleToggleSelectElement}
-                  selectedElementId={project.selectedElementId}
-                  selectedElementIds={project.selectedElementIds}
-                  onEditClips={handleTimelineEdit}
-                  onSelectClips={handleSelectClips}
-                  pixelsPerSecond={pixelsPerSecond}
-                  setPixelsPerSecond={setPixelsPerSecond}
-                  onAddAsset={handleAddAssetToTrack}
-                  onDeleteTrack={handleDeleteTrack}
-                  onUpdateTrack={handleUpdateTrack}
-                  snapEnabled={snapEnabled}
-                  onToggleSnap={() => setSnapEnabled(!snapEnabled)}
-                  onCloseGaps={handleCloseGaps}
-                  onCloseGap={handleCloseGap}
-                  markers={project.markers}
-                  onAddMarker={handleAddMarker}
-                  onUpdateMarker={handleUpdateMarker}
-                  onDeleteMarker={handleDeleteMarker}
-                  toolMode={toolMode}
-                  onSplitElement={handleSplitElement}
-                />
-              </div>
-
-              {/* Audio Meters */}
-              <div className="editor-panel audio-panel flex-none flex flex-col bg-pp-dark min-h-0 relative w-[112px]">
-                <AudioMixerPanel levels={audioLevels} />
-              </div>
+          <section id="inspector-panel" aria-label="Clip inspector" tabIndex={-1} className="editor-panel dock dock-inspector">
+            <div className="dock-heading" role="group" aria-label="Inspector panels">
+              {([['properties', 'Properties'], ['color', 'Color'], ['mixer', 'Mixer']] as const).map(([tab, label]) => (
+                <button type="button" key={tab} aria-pressed={inspectorTab === tab} onClick={() => setInspectorTab(tab)}>{label}</button>
+              ))}
             </div>
-          </div>
+            <div className="dock-body">{inspector}</div>
+          </section>
+
+          <WorkspaceDivider axis="vertical" label="Resize source and project panels" controls="source-panel project-panel"
+            className="dock-divider-library" min={230} max={libraryMax} value={libraryWidth}
+            onResize={value => setWorkspaceOverrides(previous => ({ ...previous, libraryWidth: value }))} />
+          <WorkspaceDivider axis="vertical" label="Resize inspector" controls="inspector-panel" reversed
+            className="dock-divider-inspector" min={232} max={inspectorMax} value={inspectorWidth}
+            onResize={value => setWorkspaceOverrides(previous => ({ ...previous, inspectorWidth: value }))} />
+          <WorkspaceDivider axis="horizontal" label="Resize timeline" controls="timeline-panel" reversed
+            className="dock-divider-timeline" min={timelineMin} max={timelineMax} value={timelineHeight}
+            onResize={value => setWorkspaceOverrides(previous => ({ ...previous, timelineHeight: value }))} />
+
+          <section id="project-panel" aria-label="Project and effects" tabIndex={-1} className="editor-panel dock dock-project">
+            <div className="dock-heading" role="group" aria-label="Project panels">
+              <button type="button" aria-pressed={activeLeftBottomTab === 'project'} onClick={() => setActiveLeftBottomTab('project')}>Project</button>
+              <button type="button" aria-pressed={activeLeftBottomTab === 'effects'} onClick={() => setActiveLeftBottomTab('effects')}>Effects</button>
+              <button type="button" aria-pressed={activeLeftBottomTab === 'captions'} onClick={() => setActiveLeftBottomTab('captions')}>Captions</button>
+            </div>
+            <div className="dock-body">
+              {activeLeftBottomTab === 'project'
+                ? <AssetsPanel {...assetPanelProps} onAddAsset={handleAddAssetToTrack} />
+                : activeLeftBottomTab === 'effects' ? <EffectsPanel element={effectTarget} onApply={handlePropertyUpdate} />
+                  : captionsPanel}
+            </div>
+          </section>
+
+          <section id="timeline-panel" aria-label="Timeline" tabIndex={-1} className="editor-panel dock dock-timeline">
+            <ToolsPanel activeTool={toolMode} onToolChange={setToolMode}
+              onAddText={() => { void handleAddElement(ElementType.TEXT); showProperties(); }} />
+            <div className="dock-timeline-content">
+              <div className="dock-body">{timeline}</div>
+              {inspectorTab !== 'mixer' && <div className="dock-meters"><AudioMixerPanel levels={audioLevels} /></div>}
+            </div>
+          </section>
         </div>
       )}
 
-      {floatingPanel && <PanelDialog title={{ source: 'Source monitor', effects: 'Effects', audio: 'Audio mixer', rename: 'Rename clip' }[floatingPanel]} onClose={() => setFloatingPanel(null)}>
-        {floatingPanel === 'source' && <SourceMonitorPanel clip={sourceClip} onInsertToTimeline={handleInsertSource} />}
+      {floatingPanel && <PanelDialog title={{ source: 'Source monitor', effects: 'Effects', audio: 'Audio mixer', captions: 'Captions', rename: 'Rename clip' }[floatingPanel]} onClose={() => setFloatingPanel(null)}>
+        {floatingPanel === 'source' && <SourceMonitorPanel clip={sourceClip} tracks={project.tracks} onInsertToTimeline={handleInsertSource} />}
+        {floatingPanel === 'captions' && captionsPanel}
         {floatingPanel === 'effects' && <EffectsPanel element={effectTarget} onApply={handlePropertyUpdate} />}
         {floatingPanel === 'audio' && <AudioMixerPanel levels={audioLevels}
-          tracks={project.tracks.filter(track => track.type === 'audio' || project.elements.some(clip =>
-            clip.trackId === track.id && clip.type === ElementType.VIDEO && !clip.props.isMuted && clip.props.hasSourceAudio !== false))}
+          tracks={mixerTracks}
           onUpdateTrack={handleUpdateTrack} />}
         {floatingPanel === 'rename' && <form className="p-4 flex flex-col gap-3" onSubmit={event => {
           event.preventDefault(); if (!selectedElement || !renameValue.trim() || !editableSelection.some(clip => clip.id === selectedElement.id)) return;

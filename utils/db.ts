@@ -177,9 +177,6 @@ export const saveAssets = async (files: (Pick<MediaAsset, 'blob' | 'type' | 'nam
       await Promise.allSettled(records.map(record => removeStagedMedia(db, record.storage)));
       throw storageError;
     }
-    records.forEach(({ id, storage }, index) => {
-      fallbackBlobs.set(id, { key: storage.key, blob: new WeakRef(assets[index].blob) });
-    });
   }
   return assets;
 };

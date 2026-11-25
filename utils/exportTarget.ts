@@ -45,15 +45,18 @@ export const createExportTarget = async (filename: string, mimeType: string) => 
     }
   }), { chunked: true, chunkSize: 1024 * 1024 });
   let closed = false;
+  const readBlob = async () => {
+    if (writable && !closed) { await writable.close(); closed = true; }
+    const blob = directory && name && writable
+      ? await (await directory.getFileHandle(name)).getFile()
+      : fallback;
+    return blob.slice(0, blob.size, mimeType);
+  };
   return {
     target,
+    readBlob,
     async download() {
-      if (writable) { await writable.close(); closed = true; }
-      const blob = directory && name && writable
-        ? await (await directory.getFileHandle(name)).getFile()
-        : new Blob([fallback], { type: mimeType });
-      // OPFS File objects have no MIME type; set it explicitly for media downloads.
-      const url = URL.createObjectURL(new Blob([blob], { type: mimeType }));
+      const url = URL.createObjectURL(await readBlob());
       const anchor = document.createElement('a');
       anchor.href = url; anchor.download = filename;
       document.body.appendChild(anchor); anchor.click(); anchor.remove();

@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { ElementType } from '../../types';
+import { ElementType, type Track } from '../../types';
 import MonitorTransport from '../ui/MonitorTransport';
 
 export interface SourceClip {
@@ -8,16 +8,24 @@ export interface SourceClip {
     src: string;
     assetId?: string;
     duration?: number;
+    hasAudio?: boolean;
+    cue?: { time: number };
 }
 
 export interface SourceRange { start: number; end: number }
+export interface SourcePlacement {
+    mode: 'insert' | 'overwrite';
+    videoTrack?: number | null;
+    audioTrack?: number | null;
+}
 
 interface SourceMonitorPanelProps {
     clip?: SourceClip | null;
-    onInsertToTimeline?: (clip: SourceClip, range?: SourceRange) => void;
+    tracks: Track[];
+    onInsertToTimeline?: (clip: SourceClip, range: SourceRange | undefined, placement: SourcePlacement) => void;
 }
 
-const SourceMonitorPanel: React.FC<SourceMonitorPanelProps> = ({ clip, onInsertToTimeline }) => {
+const SourceMonitorPanel: React.FC<SourceMonitorPanelProps> = ({ clip, tracks, onInsertToTimeline }) => {
     const [monitorZoom, setMonitorZoom] = useState('fit');
     const [isPlaying, setIsPlaying] = useState(false);
     const [currentTime, setCurrentTime] = useState(0);
@@ -25,6 +33,8 @@ const SourceMonitorPanel: React.FC<SourceMonitorPanelProps> = ({ clip, onInsertT
     const duration = nativeDuration || clip?.duration || 0;
     const [failed, setFailed] = useState(false);
     const [inPoint, setInPoint] = useState<number | null>(null);
+    const [videoTrack, setVideoTrack] = useState('auto');
+    const [audioTrack, setAudioTrack] = useState('auto');
     const [outPoint, setOutPoint] = useState<number | null>(null);
     const videoRef = useRef<HTMLVideoElement>(null);
     const audioRef = useRef<HTMLAudioElement>(null);
@@ -67,14 +77,67 @@ const SourceMonitorPanel: React.FC<SourceMonitorPanelProps> = ({ clip, onInsertT
         setCurrentTime(media.currentTime);
     };
 
+    const lastCue = useRef<SourceClip['cue']>(undefined);
+    useEffect(() => {
+        if (!clip?.cue || lastCue.current === clip.cue || !duration ||
+            !(videoRef.current || audioRef.current)?.readyState) return;
+        lastCue.current = clip.cue;
+        handleSeek(clip.cue.time);
+        setInPoint(null);
+        setOutPoint(null);
+    }, [clip?.cue, duration, nativeDuration]);
+
     const isVideo = clip?.type === ElementType.VIDEO;
     const isAudio = clip?.type === ElementType.AUDIO;
     const isImage = clip?.type === ElementType.IMAGE;
     const scale = monitorZoom === 'fit' ? 1 : Number(monitorZoom) / 100;
     const zoomStyle = { transform: `scale(${scale})` };
 
+    const hasVideo = isVideo || isImage;
+    const hasAudio = isAudio || (isVideo && clip?.hasAudio !== false);
+    const canPlace = !!clip?.assetId && !failed && (isImage || duration > 0) &&
+        (hasVideo && videoTrack !== 'none' || hasAudio && audioTrack !== 'none');
+    const patchTrack = (value: string) => value === 'auto' ? undefined : value === 'none' ? null : Number(value);
+    const place = (mode: SourcePlacement['mode']) => {
+        if (!clip || !canPlace) return;
+        const range = inPoint !== null || outPoint !== null ? { start: inPoint ?? 0, end: outPoint ?? duration } : undefined;
+        onInsertToTimeline?.(clip, range, {
+            mode,
+            videoTrack: hasVideo ? patchTrack(videoTrack) : null,
+            audioTrack: hasAudio ? patchTrack(audioTrack) : null
+        });
+    };
+    const validIn = currentTime < (outPoint ?? duration);
+    const validOut = currentTime > (inPoint ?? 0);
+    const trackSelect = (type: 'video' | 'audio', value: string, change: (value: string) => void) => (
+        <label className="source-target">
+            {type === 'video' ? 'Video' : 'Audio'}
+            <select value={value} aria-label={type === 'video' ? 'Source video track' : 'Source audio track'}
+                onChange={event => change(event.target.value)}>
+                <option value="auto">First unlocked</option>
+                <option value="none">Skip</option>
+                {tracks.filter(track => track.type === type || type === 'video' && track.type === 'overlay').map(track =>
+                    <option key={track.id} value={track.id} disabled={track.isLocked}>{track.name}</option>)}
+            </select>
+        </label>
+    );
+
     return (
-        <div className="source-monitor relative flex flex-1 flex-col overflow-hidden bg-pp-darkest transition-colors h-full w-full">
+        <div className="source-monitor relative flex flex-1 flex-col overflow-hidden bg-pp-darkest transition-colors h-full w-full"
+            role="group" aria-label="Source controls" tabIndex={0}
+            onKeyDown={event => {
+                if (!clip || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+                    (event.target as HTMLElement).closest('select')) return;
+                const key = event.key.toLowerCase();
+                if (!['i', 'o', ',', '.', ' '].includes(key)) return;
+                if (key === ' ' && (event.target as HTMLElement).closest('button, input')) return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (key === 'i' && validIn) setInPoint(currentTime);
+                if (key === 'o' && validOut) setOutPoint(currentTime);
+                if (key === ',' || key === '.') place(key === ',' ? 'insert' : 'overwrite');
+                if (key === ' ' && duration > 0 && !failed) togglePlay();
+            }}>
             {/* Preview area */}
             <div className="flex flex-1 w-full items-center justify-center overflow-hidden p-4 min-h-0">
                 {!clip ? (
@@ -149,22 +212,33 @@ const SourceMonitorPanel: React.FC<SourceMonitorPanelProps> = ({ clip, onInsertT
                         <option value="200" className="bg-pp-menu-bg">200%</option>
                     </select>
                 )}
-                rightControls={clip && !failed && onInsertToTimeline && (
-                    <button type="button" disabled={!isImage && !duration} onClick={() => onInsertToTimeline(clip,
-                      inPoint !== null || outPoint !== null ? { start: inPoint ?? 0, end: outPoint ?? duration } : undefined)}
-                      className="pp-btn whitespace-nowrap">Add to timeline</button>
-                )}
             />
-            {duration > 0 && !failed && (
+            {clip && !failed && duration > 0 && (
                 <div className="flex flex-wrap items-center gap-1 border-t border-pp-border px-3 py-1 text-xs">
-                    <button type="button" className="pp-btn" disabled={currentTime >= (outPoint ?? duration)}
-                      onClick={() => setInPoint(currentTime)}>Mark in</button>
-                    <button type="button" className="pp-btn" disabled={currentTime <= (inPoint ?? 0)}
-                      onClick={() => setOutPoint(currentTime)}>Mark out</button>
-                    {(inPoint !== null || outPoint !== null) && <>
-                      <output className="text-pp-text-dim">{(inPoint ?? 0).toFixed(2)}–{(outPoint ?? duration).toFixed(2)}s</output>
-                      <button type="button" className="pp-btn" onClick={() => { setInPoint(null); setOutPoint(null); }}>Clear range</button>
+                    {duration > 0 && <>
+                        <button type="button" className="pp-btn" disabled={!validIn}
+                            onClick={() => setInPoint(currentTime)}>Mark in</button>
+                        <button type="button" className="pp-btn" disabled={!validOut}
+                            onClick={() => setOutPoint(currentTime)}>Mark out</button>
+                        {(inPoint !== null || outPoint !== null) && <>
+                            <output className="text-pp-text-dim">{(inPoint ?? 0).toFixed(2)}–{(outPoint ?? duration).toFixed(2)}s</output>
+                            <button type="button" className="pp-btn" onClick={() => { setInPoint(null); setOutPoint(null); }}>Clear range</button>
+                        </>}
                     </>}
+                </div>
+            )}
+            {clip && !failed && (duration > 0 || isImage) && onInsertToTimeline && (
+                <div className="source-placement">
+                    <div className="source-targets">
+                        {hasVideo && trackSelect('video', videoTrack, setVideoTrack)}
+                        {hasAudio && trackSelect('audio', audioTrack, setAudioTrack)}
+                    </div>
+                    <div className="source-edit-actions">
+                        <button type="button" className="pp-btn" disabled={!canPlace}
+                            data-tip="Shift later clips to make room (,)" onClick={() => place('insert')}>Insert</button>
+                        <button type="button" className="pp-btn" disabled={!canPlace}
+                            data-tip="Replace the destination range (.)" onClick={() => place('overwrite')}>Overwrite</button>
+                    </div>
                 </div>
             )}
         </div>

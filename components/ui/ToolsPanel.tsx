@@ -74,7 +74,7 @@ const tools: { id: ToolMode; label: string; shortcut: string; icon: React.FC<{ c
 
 const ToolsPanel: React.FC<ToolsPanelProps> = ({ activeTool, onToolChange, onAddText }) => {
     return (
-        <div className="tools-panel flex flex-col items-center w-[32px] overflow-y-auto bg-pp-dark py-1 flex-shrink-0">
+        <div className="tools-panel" role="group" aria-label="Timeline tools">
             {tools.map((tool, index) => {
                 const Icon = tool.icon;
                 const isActive = activeTool === tool.id;
@@ -89,8 +89,7 @@ const ToolsPanel: React.FC<ToolsPanelProps> = ({ activeTool, onToolChange, onAdd
                         >
                             <Icon className="w-[14px] h-[14px]" />
                         </button>
-                        {/* Separator after Razor tool to match Premiere Pro */}
-                        {index === 5 && <div className="w-4 h-px bg-pp-border my-1" />}
+                        {(index === 1 || index === 7) && <div className="tool-divider" aria-hidden="true" />}
                     </React.Fragment>
                 );
             })}

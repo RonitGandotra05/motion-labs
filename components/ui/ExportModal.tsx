@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import useDialog from './useDialog';
+import { audibleSource } from '../../utils/mediaTiming';
 import { DownloadIcon, MusicIcon, VideoIcon } from './Icons';
 import {
     ExportFormatOption,
@@ -41,6 +42,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
     progress,
     onCancelExport,
     elements = [],
+    tracks = [],
     initialExportType
 }) => {
     const dialogRef = useDialog(isOpen, onClose, !isExporting);
@@ -49,6 +51,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
         [audioFormats]
     );
 
+    const includesAudio = elements.some(clip => audibleSource(clip, tracks));
     const hasVisualElements = useMemo(() => {
         return elements.some(el =>
             el.type === ElementType.VIDEO ||
@@ -75,6 +78,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
     const [filename, setFilename] = useState(`project_${new Date().toISOString().slice(0, 10)}`);
 
     // Video options
+    const [includeCaptions, setIncludeCaptions] = useState(true);
     const [fps, setFps] = useState(30);
     const [presetId, setPresetId] = useState<ExportPreset['id']>('full-hd');
     const [formatMimeType, setFormatMimeType] = useState(formats[0]?.mimeType || 'video/webm');
@@ -88,6 +92,39 @@ const ExportModal: React.FC<ExportModalProps> = ({
     const [audioBitrateKbps, setAudioBitrateKbps] = useState<number>(256);
 
     const selectedAudioFormat = availableAudioFormats.find(f => f.id === audioFormatId) || availableAudioFormats[0];
+
+    const capabilityKey = exportMediaType === 'video'
+        ? `${formatMimeType}:${dimensions.width}x${dimensions.height}:${selectedPreset?.bitrateMbps}:${includesAudio}`
+        : `${audioFormatId}:${sampleRate}:${channels}`;
+    const [capability, setCapability] = useState<{ key: string; error?: string }>();
+    useEffect(() => {
+        if (!isOpen || isExporting || isEmptyTimeline || exportMediaType === 'video' && !formats.length) return;
+        let current = true;
+        const check = async () => {
+            const { canEncodeAudio, canEncodeVideo } = await import('mediabunny');
+            if (exportMediaType === 'audio') {
+                const codec = audioFormatId === 'm4a' ? 'aac' : audioFormatId === 'webm' ? 'opus' : 'pcm-s16';
+                if (!await canEncodeAudio(codec, { sampleRate, numberOfChannels: channels })) {
+                    return 'This audio format and sample rate are unavailable. Choose WAV or a different sample rate.';
+                }
+                return;
+            }
+            const mp4 = formatMimeType === 'video/mp4';
+            const codec = mp4 ? 'avc' : formatMimeType.includes('vp8') ? 'vp8' : 'vp9';
+            if (!await canEncodeVideo(codec, { ...dimensions, bitrate: (selectedPreset?.bitrateMbps ?? 14) * 1_000_000 })) {
+                return 'This format and resolution are unavailable. Choose a lower resolution or a different format.';
+            }
+            if (includesAudio && !await canEncodeAudio(mp4 ? 'aac' : 'opus', { sampleRate: 48000, numberOfChannels: 2 })) {
+                return 'This format cannot include the sequence audio in this browser. Choose another video format.';
+            }
+        };
+        void check().then(error => {
+            if (current) setCapability({ key: capabilityKey, error });
+        }, () => {
+            if (current) setCapability({ key: capabilityKey, error: 'The browser could not check this export format.' });
+        });
+        return () => { current = false; };
+    }, [isOpen, isExporting, isEmptyTimeline, exportMediaType, formats.length, capabilityKey]);
 
     // Determine initial export mode when modal opens or timeline composition changes
     useEffect(() => {
@@ -131,6 +168,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
             await onExport({
                 filename,
                 mediaType: 'video',
+                includeCaptions,
                 fps,
                 presetId,
                 mimeType: formatMimeType,
@@ -139,7 +177,9 @@ const ExportModal: React.FC<ExportModalProps> = ({
         }
     };
 
-    const isExportDisabled = !filename || isExporting || isEmptyTimeline ||
+    const checkingFormat = !isEmptyTimeline && (exportMediaType === 'audio' || formats.length > 0) && capability?.key !== capabilityKey;
+    const formatError = capability?.key === capabilityKey ? capability.error : undefined;
+    const isExportDisabled = checkingFormat || !!formatError || !filename.trim() || isExporting || isEmptyTimeline ||
         (exportMediaType === 'video' && formats.length === 0) ||
         (exportMediaType === 'audio' && availableAudioFormats.length === 0);
 
@@ -283,6 +323,13 @@ const ExportModal: React.FC<ExportModalProps> = ({
                                 )}
                             </div>
 
+                            {elements.some(element => element.props.isCaption) && (
+                                <label className="flex items-center gap-2 text-sm">
+                                    <input type="checkbox" checked={includeCaptions} onChange={event => setIncludeCaptions(event.target.checked)} />
+                                    Burn visible captions into video
+                                </label>
+                            )}
+
                             <div className="p-3 bg-pp-light rounded text-xs text-pp-text-bright">
                                 <p>Estimated Duration: {Math.round(duration * 10) / 10} seconds</p>
                                 <p className="mt-1 opacity-75">Output: {dimensions.width}x{dimensions.height} at {fps} FPS</p>
@@ -399,6 +446,9 @@ const ExportModal: React.FC<ExportModalProps> = ({
                     </div>
                 )}
 
+                {!isExporting && (checkingFormat || formatError) && (
+                    <p role="status" className="mt-3 text-sm text-pp-text-dim">{formatError ?? 'Checking export format…'}</p>
+                )}
                 <div className="mt-6 flex justify-end space-x-3">
                     <button
                         onClick={isExporting ? onCancelExport : onClose}

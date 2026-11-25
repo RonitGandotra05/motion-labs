@@ -4,7 +4,7 @@ import { TIMELINE_TRACK_HEADER_WIDTH } from '../../constants';
 import TimelineTrack from './TimelineTrack';
 import { MousePointerIcon, ScissorsIcon, SlipIcon, RollIcon, ZoomInIcon, ZoomOutIcon, MagnetIcon, CompressIcon, FitIcon } from '../ui/Icons';
 
-import { selectedClips, emptySequenceRanges } from '../../utils/editing';
+import { selectedClips, emptySequenceRanges, clipFitsTrack } from '../../utils/editing';
 import { trimClips, type TrimMode } from '../../utils/trim';
 import type { ToolMode } from '../ui/ToolsPanel';
 
@@ -30,6 +30,7 @@ interface TimelineProps {
   onCloseGaps?: () => void;
   onCloseGap?: (trackId: number, gapStart: number, gapEnd: number) => void;
   markers?: Marker[];
+  sequenceMarks?: { in?: number; out?: number };
   onAddMarker?: (time: number) => void;
   onUpdateMarker?: (id: string, updates: Partial<Marker>) => void;
   onDeleteMarker?: (id: string) => void;
@@ -64,6 +65,7 @@ const Timeline: React.FC<TimelineProps> = ({
   onCloseGaps,
   onCloseGap,
   markers = [],
+  sequenceMarks,
   onAddMarker,
   onUpdateMarker,
   onDeleteMarker,
@@ -96,6 +98,7 @@ const Timeline: React.FC<TimelineProps> = ({
   const [selectedGap, setSelectedGap] = useState<{ trackId: number; gapStart: number; gapEnd: number } | null>(null);
 
   const getTrackRowHeight = (track: Track) => track.type === 'audio' ? 58 : 40;
+  const [waveformScale, setWaveformScale] = useState(1);
   const [scrollLeft, setScrollLeft] = useState(0);
   const previousZoom = useRef(pixelsPerSecond);
   const previousContentEnd = useRef(0);
@@ -251,7 +254,7 @@ const Timeline: React.FC<TimelineProps> = ({
         delta = Math.max(-minimum, delta);
         const target = document.elementFromPoint(pointer.clientX, pointer.clientY)?.closest('[data-track-id]');
         const destination = tracks.find(track => track.id === Number(target?.getAttribute('data-track-id')));
-        const trackId = destination && !destination.isLocked && (destination.type === 'audio') === (clip.type === 'AUDIO')
+        const trackId = destination && !destination.isLocked && clipFitsTrack(clip, destination)
           ? destination.id : clip.trackId;
         updates = moving.map(element => [element.id, {
           startTime: element.startTime + delta,
@@ -300,7 +303,7 @@ const Timeline: React.FC<TimelineProps> = ({
   const handleDrop = (e: React.DragEvent, trackId: number) => {
     e.preventDefault();
     const assetId = e.dataTransfer.getData('application/react-frame-asset-id');
-    if (assetId && onAddAsset && !tracks.find(track => track.id === trackId)?.isLocked) {
+    if (assetId && onAddAsset && tracks.some(track => track.id === trackId && !track.isLocked && track.type !== 'caption')) {
       const rect = e.currentTarget.getBoundingClientRect();
       const x = e.clientX - rect.left - trackHeaderWidth;
       const dropTime = Math.max(0, x / pixelsPerSecond);
@@ -343,8 +346,12 @@ const Timeline: React.FC<TimelineProps> = ({
 
   // Generate V/A track labels
   const getTrackLabel = (track: Track) => {
-    const videoTracks = tracks.filter(t => t.type !== 'audio');
+    const videoTracks = tracks.filter(t => t.type === 'video' || t.type === 'overlay');
     const audioTracks = tracks.filter(t => t.type === 'audio');
+    if (track.type === 'caption') {
+      const captions = tracks.filter(track => track.type === 'caption');
+      return `CC${captions.indexOf(track) + 1}`;
+    }
     if (track.type === 'audio') {
       const audioIndex = audioTracks.indexOf(track);
       return `A${audioIndex + 1}`;
@@ -511,13 +518,15 @@ const Timeline: React.FC<TimelineProps> = ({
   }
 
   // Separate video and audio tracks
-  const videoTracks = tracks.filter(t => t.type !== 'audio');
+  const videoTracks = tracks.filter(t => t.type === 'video' || t.type === 'overlay');
   const audioTracks = tracks.filter(t => t.type === 'audio');
-  const orderedTracks = [...videoTracks.reverse(), ...audioTracks]; // V tracks reversed so V1 is at bottom
+  const captionTracks = tracks.filter(track => track.type === 'caption');
+  const orderedTracks = [...captionTracks, ...videoTracks.reverse(), ...audioTracks]; // V tracks reversed so V1 is at bottom
   const totalTrackHeight = orderedTracks.reduce((sum, track) => sum + getTrackRowHeight(track), 0);
 
   return (
     <div
+      tabIndex={0}
       className="timeline-panel flex flex-col h-full bg-pp-darkest text-pp-text select-none"
       ref={containerRef}
       onClick={() => {
@@ -547,6 +556,14 @@ const Timeline: React.FC<TimelineProps> = ({
               Delete Gaps
             </button>
           )}
+          {audioTracks.length > 0 && <select className="waveform-scale pp-input" aria-label="Waveform scale"
+            data-tip="Change waveform height without changing volume" value={waveformScale}
+            onChange={event => setWaveformScale(Number(event.target.value))}>
+            <option value={0.5}>Wave ½×</option>
+            <option value={1}>Wave 1×</option>
+            <option value={2}>Wave 2×</option>
+            <option value={4}>Wave 4×</option>
+          </select>}
           <button className="pp-icon-btn w-[20px] h-[20px]" aria-label="Fit sequence to timeline" data-tip="Fit sequence (\\)" onClick={() => { zoomAnchor.current = { time: 0, x: 0 }; setPixelsPerSecond(minZoomPps); if (scrollViewportRef.current) scrollViewportRef.current.scrollLeft = 0; }}><FitIcon className="w-3 h-3" /></button>
           <button onClick={() => zoomTo(pixelsPerSecond / 1.3)} className="pp-icon-btn w-[20px] h-[20px]" aria-label="Zoom timeline out" data-tip="Zoom Out">
             <ZoomOutIcon className="w-3 h-3" />
@@ -627,6 +644,16 @@ const Timeline: React.FC<TimelineProps> = ({
               className="absolute right-0 bottom-0 h-[24px]"
               style={{ left: `${trackHeaderWidth}px` }}
             >
+              {sequenceMarks?.in !== undefined && sequenceMarks.out !== undefined && (
+                <div aria-hidden="true" className="sequence-range"
+                  style={{ left: sequenceMarks.in * pixelsPerSecond, width: (sequenceMarks.out - sequenceMarks.in) * pixelsPerSecond }} />
+              )}
+              {(['in', 'out'] as const).map(edge => {
+                const time = sequenceMarks?.[edge];
+                return time === undefined ? null : <span key={edge} className="sequence-range-edge"
+                  style={{ left: time * pixelsPerSecond }}
+                  aria-label={`Sequence ${edge} at ${formatTimecode(time)}`} data-tip={`Sequence ${edge}`} />;
+              })}
               {rulerTicks}
               {/* Markers */}
               {markers.map(marker => (
@@ -699,6 +726,7 @@ const Timeline: React.FC<TimelineProps> = ({
                   className="relative"
                 >
                   <TimelineTrack
+                    waveformScale={waveformScale}
                     viewportStart={scrollLeft}
                     viewportWidth={Math.max(1, viewportWidth - trackHeaderWidth)}
                     trackHeaderWidth={trackHeaderWidth}
@@ -759,7 +787,7 @@ const Timeline: React.FC<TimelineProps> = ({
             {videoTracks.length > 0 && audioTracks.length > 0 && (
               <div
                 className="absolute left-0 right-0 h-[2px] bg-pp-border z-20"
-                style={{ top: `${videoTracks.length * 40}px` }}
+                style={{ top: `${(videoTracks.length + captionTracks.length) * 40}px` }}
               />
             )}
           </div>

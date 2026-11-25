@@ -53,6 +53,81 @@ export function splitClips(elements: EditorElement[], clips: EditorElement[], ti
   });
 }
 
+export interface EditRange { start: number; end: number }
+export type RangeEdit = 'insert' | 'overwrite' | 'lift' | 'extract';
+
+/** Apply a time edit to existing clips. New source clips are placed by the caller. */
+export function editSequenceRange(
+  elements: EditorElement[],
+  tracks: Track[],
+  range: EditRange,
+  mode: RangeEdit,
+  destinationTracks: ReadonlySet<number> = new Set()
+) {
+  const { start, end } = range;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return elements;
+  const delta = end - start;
+  const lockedTracks = new Set(tracks.filter(track => track.isLocked).map(track => track.id));
+  const lockedGroups = new Set(elements.flatMap(clip => clip.groupId && lockedTracks.has(clip.trackId) ? [clip.groupId] : []));
+  const canEdit = (clip: EditorElement) => !lockedTracks.has(clip.trackId) && (!clip.groupId || !lockedGroups.has(clip.groupId));
+  const splits = new Map<string, string>();
+  const splitGroup = (group: string | undefined) => {
+    if (!group) return undefined;
+    if (!splits.has(group)) splits.set(group, crypto.randomUUID());
+    return splits.get(group);
+  };
+  const overlaps = (clip: EditorElement) => clip.startTime < end && clip.startTime + clip.duration > start;
+  const partialGroups = new Set<string>();
+  if (mode === 'insert' && elements.some(clip => destinationTracks.has(clip.trackId) && overlaps(clip) && !canEdit(clip))) {
+    return null;
+  }
+  if (mode === 'overwrite') {
+    const groupsOffTarget = new Set(elements.flatMap(clip => clip.groupId && !destinationTracks.has(clip.trackId) ? [clip.groupId] : []));
+    for (const clip of elements) {
+      if (!destinationTracks.has(clip.trackId) || !overlaps(clip)) continue;
+      if (!canEdit(clip)) return null;
+      if (clip.groupId && groupsOffTarget.has(clip.groupId)) partialGroups.add(clip.groupId);
+    }
+  }
+  const rightGroups = new Set(elements.flatMap(clip => {
+    const boundary = mode === 'insert' ? start : end;
+    return canEdit(clip) && (mode !== 'overwrite' || destinationTracks.has(clip.trackId)) &&
+      clip.groupId && clip.startTime < boundary && clip.startTime + clip.duration > boundary ? [clip.groupId] : [];
+  }));
+
+  return elements.flatMap(original => {
+    const clip = original.groupId && partialGroups.has(original.groupId) ? { ...original, groupId: undefined } : original;
+    if (!canEdit(clip) || (mode === 'overwrite' && !destinationTracks.has(clip.trackId))) return [clip];
+    const finish = clip.startTime + clip.duration;
+    const rightGroup = clip.groupId && rightGroups.has(clip.groupId) ? splitGroup(clip.groupId) : clip.groupId;
+    if (mode === 'insert') {
+      if (finish <= start) return [clip];
+      if (clip.startTime >= start) return [{ ...clip, startTime: clip.startTime + delta, groupId: rightGroup }];
+      const [left, right] = splitClip(clip, start, rightGroup);
+      return [left, { ...right, startTime: end }];
+    }
+    if (finish <= start) return [clip];
+    const shift = mode === 'extract' ? delta : 0;
+    if (clip.startTime >= end) {
+      if (!shift && clip.groupId === rightGroup) return [clip];
+      return [{ ...clip, startTime: clip.startTime - shift, groupId: rightGroup }];
+    }
+    const survivors: EditorElement[] = [];
+    if (clip.startTime < start) survivors.push(splitClip(clip, start)[0]);
+    if (finish > end) {
+      const right = splitClip(clip, end, rightGroup)[1];
+      survivors.push({ ...right, id: survivors.length ? right.id : clip.id, startTime: end - shift });
+    }
+    return survivors;
+  });
+}
+
+export function clipFitsTrack(clip: EditorElement, track: Track) {
+  if (clip.props.isCaption) return track.type === 'caption';
+  if (clip.type === 'AUDIO') return track.type === 'audio';
+  return track.type === 'video' || track.type === 'overlay';
+}
+
 /** Paste insert opens space across unlocked tracks, splitting clips at the playhead. */
 export function pasteClips(elements: EditorElement[], tracks: Track[], clipboard: EditorElement[], time: number, insert = false) {
   const pasted = cloneClips(clipboard, time);
@@ -61,26 +136,19 @@ export function pasteClips(elements: EditorElement[], tracks: Track[], clipboard
   const destinations = new Map<number, number>();
   for (const clip of pasted) {
     if (!destinations.has(clip.trackId)) {
-      const track = nextTracks.find(track => track.id === clip.trackId && !track.isLocked && (track.type === 'audio') === (clip.type === 'AUDIO'));
+      const track = nextTracks.find(track => track.id === clip.trackId && !track.isLocked && clipFitsTrack(clip, track));
       if (track) destinations.set(clip.trackId, track.id);
       else {
         const id = Math.max(-1, ...nextTracks.map(track => track.id)) + 1;
-        nextTracks.push({ id, name: clip.type === 'AUDIO' ? 'Audio' : 'Video', type: clip.type === 'AUDIO' ? 'audio' : 'video', isLocked: false, isVisible: true });
+        const type = clip.props.isCaption ? 'caption' : clip.type === 'AUDIO' ? 'audio' : 'video';
+        nextTracks.push({ id, name: type === 'caption' ? 'Captions' : type === 'audio' ? 'Audio' : 'Video', type, isLocked: false, isVisible: true });
         destinations.set(clip.trackId, id);
       }
     }
     clip.trackId = destinations.get(clip.trackId)!;
   }
   const span = Math.max(...pasted.map(clip => clip.startTime + clip.duration)) - time;
-  const editable = new Set(selectedClips(elements, elements.map(clip => clip.id), tracks, true).map(clip => clip.id));
-  const rightGroups = new Map<string, string>();
-  const shifted = insert ? elements.flatMap(clip => {
-    if (!editable.has(clip.id) || clip.startTime + clip.duration <= time) return [clip];
-    if (clip.startTime >= time) return [{ ...clip, startTime: clip.startTime + span }];
-    if (clip.groupId && !rightGroups.has(clip.groupId)) rightGroups.set(clip.groupId, crypto.randomUUID());
-    const [left, right] = splitClip(clip, time, clip.groupId ? rightGroups.get(clip.groupId) : undefined);
-    return [left, { ...right, startTime: time + span }];
-  }) : elements;
+  const shifted = insert ? editSequenceRange(elements, tracks, { start: time, end: time + span }, 'insert') ?? elements : elements;
   return { elements: [...shifted, ...pasted], tracks: nextTracks, pastedIds: pasted.map(clip => clip.id) };
 }
 

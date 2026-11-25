@@ -55,7 +55,18 @@ const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({ isOpen,
             ]
         },
         {
-            category: 'View', items: [
+            category: 'Source and sequence', items: [
+                { key: 'I / O', action: 'Mark in or out in the focused monitor or sequence' },
+                { key: ', / .', action: 'Insert or overwrite from the focused Source Monitor' },
+                { key: "; / '", action: 'Lift or extract the marked sequence range' },
+                { key: 'F', action: 'Match the frame to its source' },
+                { key: '↑ / ↓', action: 'Jump between edits with the Timeline focused' }
+            ]
+        },
+        {
+            category: 'Workspace', items: [
+                { key: 'Shift + 1–4', action: 'Focus Project, Source, Timeline, or Program' },
+                { key: 'Shift + 5–7', action: 'Open Properties, Mixer, or Effects' },
                 { key: 'Arrow keys', action: 'Nudge selected item' },
                 { key: 'Escape', action: 'Close a dialog' },
                 { key: '?', action: 'Show shortcuts' },

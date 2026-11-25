@@ -1,23 +1,14 @@
+import { cropInsets, getTransitionState, mediaObjectFit } from './mediaGeometry';
+import { captionFontSize } from './captions';
 import { visualFilter } from './visualFilters';
 import { renderOrder } from './mediaTiming';
 import { ALL_FORMATS, AudioBufferSource, CanvasSink, CanvasSource, Input, Mp4OutputFormat, Output, UrlSource, WebMOutputFormat, canEncodeAudio, canEncodeVideo, type WrappedCanvas } from 'mediabunny';
 import { ElementType, type EditorElement } from '../types';
 import { getExportDimensions, type ExportRenderRequest } from './exportVideo';
-import { sourceTimeAt } from './mediaTiming';
+import { audibleSource, sourceTimeAt } from './mediaTiming';
 import { renderTimelineAudio } from './timelineAudio';
 import { createExportTarget } from './exportTarget';
 type VisualResource = HTMLImageElement | HTMLCanvasElement | OffscreenCanvas;
-
-const getMediaObjectFit = (fitMode?: EditorElement['props']['mediaFitMode']) => {
-  switch (fitMode) {
-    case 'fill':
-      return 'cover';
-    case 'stretch':
-      return 'fill';
-    default:
-      return 'contain';
-  }
-};
 
 const waitForEvent = <T extends Event>(target: EventTarget, eventName: string) =>
   new Promise<T>((resolve, reject) => {
@@ -46,77 +37,6 @@ const loadImage = async (src: string) => {
   if (image.complete && image.naturalWidth > 0) return image;
   await waitForEvent(image, 'load');
   return image;
-};
-
-const getTransitionState = (el: EditorElement, currentTime: number) => {
-  const elapsedTime = currentTime - el.startTime;
-  const remainingTime = (el.startTime + el.duration) - currentTime;
-  let opacity = 1;
-  let scale = 1;
-  let translateX = 0;
-  let translateY = 0;
-
-  if (el.transitionIn && el.transitionIn.type !== 'none' && elapsedTime < el.transitionIn.duration) {
-    const progress = Math.max(0, elapsedTime / el.transitionIn.duration);
-    switch (el.transitionIn.type) {
-      case 'fade':
-      case 'dissolve':
-        opacity = progress;
-        break;
-      case 'zoom-in':
-        opacity = progress;
-        scale = 0.5 + (0.5 * progress);
-        break;
-      case 'zoom-out':
-        opacity = progress;
-        scale = 1.5 - (0.5 * progress);
-        break;
-      case 'wipe-left':
-        translateX = (1 - progress) * 100;
-        break;
-      case 'wipe-right':
-        translateX = (progress - 1) * 100;
-        break;
-      case 'wipe-up':
-        translateY = (1 - progress) * 100;
-        break;
-      case 'wipe-down':
-        translateY = (progress - 1) * 100;
-        break;
-    }
-  }
-
-  if (el.transitionOut && el.transitionOut.type !== 'none' && remainingTime < el.transitionOut.duration) {
-    const progress = Math.max(0, remainingTime / el.transitionOut.duration);
-    switch (el.transitionOut.type) {
-      case 'fade':
-      case 'dissolve':
-        opacity = Math.min(opacity, progress);
-        break;
-      case 'zoom-in':
-        opacity = Math.min(opacity, progress);
-        scale = 1.5 - (0.5 * progress);
-        break;
-      case 'zoom-out':
-        opacity = Math.min(opacity, progress);
-        scale = 0.5 + (0.5 * progress);
-        break;
-      case 'wipe-left':
-        translateX = (progress - 1) * 100;
-        break;
-      case 'wipe-right':
-        translateX = (1 - progress) * 100;
-        break;
-      case 'wipe-up':
-        translateY = (progress - 1) * 100;
-        break;
-      case 'wipe-down':
-        translateY = (1 - progress) * 100;
-        break;
-    }
-  }
-
-  return { opacity, scale, translateX, translateY };
 };
 
 const wrapText = (ctx: CanvasRenderingContext2D, text: string, maxWidth: number) => {
@@ -149,16 +69,18 @@ const drawMediaElement = (
   const height = (el.height / 100) * canvasHeight;
   const x = (el.x / 100) * canvasWidth;
   const y = (el.y / 100) * canvasHeight;
-  const fitMode = getMediaObjectFit(el.props.mediaFitMode);
+  const fitMode = mediaObjectFit(el.props.mediaFitMode);
   const sourceWidth = 'naturalWidth' in resource ? resource.naturalWidth : resource.width;
   const sourceHeight = 'naturalHeight' in resource ? resource.naturalHeight : resource.height;
-  const left = (el.props.cropLeft ?? 0) / 100;
-  const right = (el.props.cropRight ?? 0) / 100;
-  const top = (el.props.cropTop ?? 0) / 100;
-  const bottom = (el.props.cropBottom ?? 0) / 100;
-  if (left + right >= 1 || top + bottom >= 1) return;
+  const { left, right, top, bottom } = cropInsets(el.props);
+  if (el.props.borderRadius) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, width, height, el.props.borderRadius);
+    ctx.clip();
+  }
   ctx.beginPath();
-  ctx.rect(x + left * width, y + top * height, (1 - left - right) * width, (1 - top - bottom) * height);
+  ctx.roundRect(x + left * width / 100, y + top * height / 100,
+    (100 - left - right) * width / 100, (100 - top - bottom) * height / 100, el.props.borderRadius ?? 0);
   ctx.clip();
   const zoom = el.props.mediaZoom ?? 1;
 
@@ -221,7 +143,7 @@ const drawTextElement = (
     ctx.fillRect(x, y, width, height);
   }
 
-  const fontSize = el.props.fontSize || 16;
+  const fontSize = el.props.isCaption ? captionFontSize(canvasHeight, el.props.fontSize) : el.props.fontSize || 16;
   const fontWeight = el.props.fontWeight || 400;
   const fontFamily = el.props.fontFamily || 'Inter, sans-serif';
   ctx.fillStyle = el.props.color || '#ffffff';
@@ -231,7 +153,8 @@ const drawTextElement = (
 
   const lineHeight = fontSize * (el.props.lineHeight || 1.2);
   const paddingX = 8;
-  const lines = wrapText(ctx, textContent, Math.max(20, width - (paddingX * 2)));
+  const lines = textContent.split('\n').flatMap(line =>
+    line.trim() ? wrapText(ctx, line, Math.max(20, width - paddingX * 2)) : ['']);
   const textYStart = y + (height / 2) - (((lines.length - 1) * lineHeight) / 2);
   const textX = el.props.textAlign === 'left'
     ? x + paddingX
@@ -351,7 +274,7 @@ export const exportProjectVideo = async ({ elements, tracks = [], duration, aspe
   const { width, height } = getExportDimensions(aspectRatio, options.presetId || 'full-hd');
   const bitrate = (options.bitrateMbps || 14) * 1_000_000;
   if (!await canEncodeVideo(codec, { width, height, bitrate })) throw new Error('This browser cannot encode the selected video quality. Try a lower resolution or WebM.');
-  const hasAudio = elements.some(el => (el.type === ElementType.AUDIO || el.type === ElementType.VIDEO && el.props.hasSourceAudio !== false) && el.props.src && !el.props.isMuted && !tracks.find(track => track.id === el.trackId)?.isMuted);
+  const hasAudio = elements.some(clip => audibleSource(clip, tracks));
   if (hasAudio && !await canEncodeAudio(audioCodec, { sampleRate: 48000, numberOfChannels: 2 })) {
     throw new Error('This browser cannot encode audio in this format. Choose WebM or use a browser with AAC support for MP4.');
   }
@@ -367,7 +290,7 @@ export const exportProjectVideo = async ({ elements, tracks = [], duration, aspe
   const resources = new Map<string, VisualResource>();
   const decoders = new Map<string, { input: Input; iterator: AsyncGenerator<WrappedCanvas | null> }>();
   const audioIterator = audio ? renderTimelineAudio(elements, tracks, duration) : null;
-  const visuals = elements.filter(el => el.type !== ElementType.AUDIO && tracks.find(track => track.id === el.trackId)?.isVisible !== false).sort(renderOrder);
+  const visuals = elements.filter(el => (options.includeCaptions !== false || !el.props.isCaption) && el.type !== ElementType.AUDIO && tracks.find(track => track.id === el.trackId)?.isVisible !== false).sort(renderOrder);
   let audioEnd = 0;
   let lastProgress = 0;
   try {

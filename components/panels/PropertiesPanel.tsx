@@ -1,3 +1,4 @@
+import { centeredCrop, cropInsets, naturalFrameHeight } from '../../utils/mediaGeometry';
 import React from 'react';
 import { EditorElement, ElementType, TransitionType, Transition } from '../../types';
 
@@ -14,7 +15,6 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ element, onUpdate, on
     if (!element) {
         return (
             <div className="properties-empty bg-pp-darkest p-4 text-pp-text-dim text-[11px] flex flex-col items-center justify-center h-full transition-colors font-pp-ui" style={{ width: panelWidth ? `${panelWidth}px` : '100%' }}>
-                <strong>Make it yours</strong>
                 <p>Select a clip in your timeline to adjust its position, style, sound, and transitions.</p>
             </div>
         );
@@ -32,7 +32,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ element, onUpdate, on
         const sourceAspectRatio = element.props.sourceAspectRatio;
         if (!sourceAspectRatio) return;
 
-        const nextHeight = element.width / sourceAspectRatio;
+        const nextHeight = naturalFrameHeight(element.width, parseAspectRatio(frameAspectRatio), sourceAspectRatio);
         onUpdate(element.id, { height: nextHeight });
     };
 
@@ -100,27 +100,30 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ element, onUpdate, on
 
     return (
         <div className="bg-pp-darkest border-l border-black/50 flex flex-col h-full overflow-y-auto custom-scrollbar transition-colors font-pp-ui select-none" style={{ width: panelWidth ? `${panelWidth}px` : '100%' }}>
-            {/* Header Tabs Area */}
-            <div className="flex bg-pp-dark border-b border-black/30 w-full overflow-hidden flex-shrink-0">
-                <div className="pp-panel-tab active px-3 py-1 flex-1">
-                    Effect Controls
-                </div>
-            </div>
-
             <div className="p-3 space-y-4 pb-12">
                 {/* Basic Info */}
                 <div className="space-y-1">
-                    <label className="text-[11px] text-pp-text font-semibold flex items-center gap-1">
+                    <label htmlFor="inspector-clip-name" className="text-[11px] text-pp-text font-semibold flex items-center gap-1">
                         <span className="w-2 h-2 rounded-sm bg-pp-accent"></span>
-                        {element.name}
+                        Clip name
                     </label>
                     <input
+                        id="inspector-clip-name"
                         type="text"
                         value={element.name}
                         onChange={(e) => onUpdate(element.id, { name: e.target.value })}
                         className="w-full bg-pp-dark border border-black/40 rounded-sm px-1.5 py-0.5 text-[11px] text-pp-text focus:outline-none focus:border-pp-border-light transition-colors"
                     />
                 </div>
+
+                {element.props.isCaption && (
+                    <label className="grid gap-1 text-[11px] text-pp-text">
+                        Caption text
+                        <textarea aria-label="Caption text" className="pp-input min-h-20 resize-y" value={element.props.text ?? ''}
+                            onChange={event => handleChange('text', event.target.value)} />
+                        <span className="text-pp-text-dim">{element.startTime.toFixed(2)}–{(element.startTime + element.duration).toFixed(2)}s</span>
+                    </label>
+                )}
 
                 {/* Clip Color Label */}
                 <div className="space-y-2">
@@ -494,6 +497,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ element, onUpdate, on
                                 </span>
                                 <input
                                     type="range"
+                                    aria-label="Media zoom"
                                     min="0.5"
                                     max="3"
                                     step="0.1"
@@ -668,43 +672,32 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ element, onUpdate, on
                     <div className="space-y-3 pt-4 border-t border-gray-200 dark:border-gray-800">
                         <label className="text-xs text-gray-500 uppercase font-bold">✂️ Crop</label>
                         <div className="grid grid-cols-2 gap-2">
-                            <div>
-                                <span className="text-[10px] text-gray-500">Left ({element.props.cropLeft ?? 0}%)</span>
-                                <input
-                                    type="range" min="0" max="50" step="1"
-                                    value={element.props.cropLeft ?? 0}
-                                    onChange={(e) => handleChange('cropLeft', Number(e.target.value))}
-                                    className="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer"
-                                />
-                            </div>
-                            <div>
-                                <span className="text-[10px] text-gray-500">Right ({element.props.cropRight ?? 0}%)</span>
-                                <input
-                                    type="range" min="0" max="50" step="1"
-                                    value={element.props.cropRight ?? 0}
-                                    onChange={(e) => handleChange('cropRight', Number(e.target.value))}
-                                    className="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer"
-                                />
-                            </div>
-                            <div>
-                                <span className="text-[10px] text-gray-500">Top ({element.props.cropTop ?? 0}%)</span>
-                                <input
-                                    type="range" min="0" max="50" step="1"
-                                    value={element.props.cropTop ?? 0}
-                                    onChange={(e) => handleChange('cropTop', Number(e.target.value))}
-                                    className="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer"
-                                />
-                            </div>
-                            <div>
-                                <span className="text-[10px] text-gray-500">Bottom ({element.props.cropBottom ?? 0}%)</span>
-                                <input
-                                    type="range" min="0" max="50" step="1"
-                                    value={element.props.cropBottom ?? 0}
-                                    onChange={(e) => handleChange('cropBottom', Number(e.target.value))}
-                                    className="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer"
-                                />
-                            </div>
+                            {([
+                                ['Left', 'cropLeft', 'right'], ['Right', 'cropRight', 'left'],
+                                ['Top', 'cropTop', 'bottom'], ['Bottom', 'cropBottom', 'top']
+                            ] as const).map(([label, property, opposite]) => {
+                                const crop = cropInsets(element.props);
+                                const value = crop[label.toLowerCase() as keyof typeof crop];
+                                return <label key={property} className="text-[10px] text-pp-text-dim">
+                                    {label} ({Number(value.toFixed(1))}%)
+                                    <input type="range" aria-label={`Crop ${label.toLowerCase()}`} min={0} max={99 - crop[opposite]}
+                                        step={0.1} value={value} onChange={event => handleChange(property, Number(event.target.value))}
+                                        className="pp-slider w-full" />
+                                </label>;
+                            })}
                         </div>
+                        <label className="source-target">
+                            Center crop to ratio
+                            <select aria-label="Crop ratio" value="" onChange={event => {
+                                if (!event.target.value) return;
+                                const frameRatio = element.width * parseAspectRatio(frameAspectRatio) / element.height;
+                                onUpdate(element.id, { props: { ...element.props, ...centeredCrop(frameRatio, parseAspectRatio(event.target.value)) } });
+                            }}>
+                                <option value="">Choose ratio</option>
+                                {['16:9', '9:16', '1:1', '4:5', '4:3', '3:2', '2:3', '21:9'].map(ratio =>
+                                    <option key={ratio} value={ratio}>{ratio}</option>)}
+                            </select>
+                        </label>
                         <button
                             onClick={() => onUpdate(element.id, { props: { ...element.props, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 } })}
                             className="w-full py-1 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-700 rounded text-xs text-gray-600 dark:text-gray-400 transition"
@@ -762,10 +755,11 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ element, onUpdate, on
                     <div className="space-y-4 pt-4 border-t border-gray-200 dark:border-gray-800">
                         <label className="text-xs text-gray-500 uppercase font-bold">Appearance</label>
 
-                        {(element.type === ElementType.TEXT || element.type === ElementType.AI_GENERATED) && (
+                        {(!element.props.isCaption && (element.type === ElementType.TEXT || element.type === ElementType.AI_GENERATED)) && (
                             <div className="space-y-1">
                                 <span className="text-[10px] text-pp-text-dim">Content</span>
                                 <textarea
+                                    aria-label="Text content"
                                     value={element.props.text || ''}
                                     onChange={(e) => handleChange('text', e.target.value)}
                                     className="w-full bg-pp-dark border border-black/40 rounded-[2px] px-1.5 py-1 text-[11px] text-pp-text h-20 focus:outline-none focus:border-pp-border-light"

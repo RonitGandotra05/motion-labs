@@ -4,7 +4,7 @@ export const timelineEnd = (elements: EditorElement[]) =>
   elements.reduce((end, clip) => Math.max(end, clip.startTime + clip.duration), 0);
 
 export const renderOrder = (a: EditorElement, b: EditorElement) =>
-  a.trackId - b.trackId || (a.zIndex ?? 0) - (b.zIndex ?? 0);
+  Number(!!a.props.isCaption) - Number(!!b.props.isCaption) || a.trackId - b.trackId || (a.zIndex ?? 0) - (b.zIndex ?? 0);
 
 export const sourceTimeAt = (clip: EditorElement, time: number) => {
   const rate = clip.props.playbackRate ?? 1;
@@ -12,6 +12,13 @@ export const sourceTimeAt = (clip: EditorElement, time: number) => {
   return clip.mediaOffset + (clip.props.isFreezeFrame ? 0 : clip.props.isReversed
     ? Math.max(0, clip.duration - elapsed) * rate : elapsed * rate);
 };
+
+export function audibleSource(clip: EditorElement, tracks: Track[]) {
+  if ((clip.type !== 'AUDIO' && clip.type !== 'VIDEO') || !clip.props.src || clip.props.isMuted ||
+      clip.props.isFreezeFrame || (clip.type === 'VIDEO' && clip.props.hasSourceAudio === false)) return false;
+  const track = tracks.find(track => track.id === clip.trackId);
+  return !track?.isMuted && (!tracks.some(track => track.isSoloed) || !!track?.isSoloed);
+}
 
 export const audioGainAt = (clip: EditorElement, elements: EditorElement[], tracks: Track[], time: number) => {
   const track = tracks.find(track => track.id === clip.trackId);

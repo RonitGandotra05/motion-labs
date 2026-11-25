@@ -18,6 +18,7 @@ export type ExportMediaType = 'video' | 'audio';
 export interface ExportOptions {
   filename: string;
   mediaType?: ExportMediaType;
+  includeCaptions?: boolean;
   // Video-specific options
   fps?: number;
   presetId?: ExportPreset['id'];

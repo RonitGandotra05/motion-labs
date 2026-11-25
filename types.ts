@@ -28,6 +28,7 @@ export interface Marker {
 
 export interface ElementProps {
   text?: string;
+  isCaption?: boolean;
   backgroundColor?: string;
   color?: string;
   fontSize?: number;
@@ -172,7 +173,7 @@ export interface Track {
   isLocked: boolean;
   isMuted?: boolean;
   isSoloed?: boolean;
-  type: 'video' | 'audio' | 'overlay';
+  type: 'video' | 'audio' | 'overlay' | 'caption';
   volume?: number; // 0-1 for track level volume
   pan?: number; // -1 to 1 for track level panning
 }

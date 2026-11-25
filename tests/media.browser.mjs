@@ -116,7 +116,7 @@ try {
     assert.equal(await download.failure(), null);
     return output;
   };
-  for (const [name, mimeType] of [['trim-mp4','video/mp4'], ['trim-webm','video/webm;codecs=vp9,opus']]) {
+  for (const [name, mimeType] of [['trim-mp4','video/mp4'], ['trim-vp9','video/webm;codecs=vp9,opus'], ['trim-vp8','video/webm;codecs=vp8,opus']]) {
     const file = await exportFile(name, 'video', { mimeType, fps:24, presetId:'hd',bitrateMbps:2 });
     const metadata = probe(file);
     assert.ok(metadata.streams.some(stream => stream.codec_type === 'video'));
@@ -129,6 +129,40 @@ try {
     assert.ok(rms(pcm,1.2,1.8) > 0.03);
     assert.ok(rms(pcm,2.2,2.8) > 0.03);
   }
+  const caption = { id:'caption', type:'TEXT', trackId:2, name:'Caption', startTime:0.2, duration:0.6, mediaOffset:0,
+    x:8, y:82, width:84, height:12, rotation:0, zIndex:0,
+    props:{isCaption:true,text:'Caption line one\nLine two',color:'#fff',backgroundColor:'#000000',fontWeight:600,fontSize:44} };
+  const captionProject = await page.evaluate((caption) => ({
+    elements: [...window.__edit.elements, caption],
+    tracks: [...window.__edit.tracks, { id:2, name:'Captions', type:'caption', isVisible:true, isLocked:false }],
+    duration: 1
+  }), caption);
+  const captionOptions = { mimeType:'video/mp4', fps:24, presetId:'hd', bitrateMbps:2 };
+  const burned = await exportFile('captions-on', 'video', { ...captionOptions, includeCaptions:true }, captionProject);
+  const plain = await exportFile('captions-off', 'video', { ...captionOptions, includeCaptions:false }, captionProject);
+  const capture = file => ffmpeg('-ss','0.5','-i',file,'-vf','crop=640:80:320:590','-frames:v','1','-pix_fmt','rgb24','-f','rawvideo','pipe:1');
+  const burnedRgb = capture(burned), plainRgb = capture(plain);
+  // The fixture is black before the video starts at 1s. Only the caption adds light in the crop.
+  assert.ok(burnedRgb.some(value => value > 220));
+  assert.ok(!plainRgb.some(value => value > 20));
+  const photoProject = await page.evaluate(() => {
+    const canvas = document.createElement('canvas'); canvas.width = 160; canvas.height = 90;
+    const ctx = canvas.getContext('2d');
+    ['#ff0000', '#00ff00', '#0000ff'].forEach((color, index) => { ctx.fillStyle = color; ctx.fillRect(index * 53, 0, 54, 90); });
+    return {
+      elements: [{ id:'photo', name:'Photo', type:'IMAGE', trackId:0, startTime:0, duration:0.25, mediaOffset:0,
+        x:0, y:0, width:100, height:100, rotation:0, zIndex:0,
+        props:{src:canvas.toDataURL('image/png'),cropLeft:25,cropBottom:25,mediaZoom:2} }],
+      tracks: [{ id:0, name:'Video', type:'video', isVisible:true, isLocked:false }],
+      duration: 0.25
+    };
+  });
+  const cropped = await exportFile('crop-and-zoom', 'video', captionOptions, photoProject);
+  const outputRgb = ffmpeg('-i',cropped,'-frames:v','1','-vf','scale=160:90:flags=neighbor','-pix_fmt','rgb24','-f','rawvideo','pipe:1');
+  const pixel = (x,y) => [...outputRgb.subarray((y * 160 + x) * 3, (y * 160 + x) * 3 + 3)];
+  assert.ok(pixel(20,40).every(value => value < 20), 'The left crop should be black');
+  assert.ok(pixel(80,80).every(value => value < 20), 'The bottom crop should be black');
+  assert.ok(pixel(50,40)[1] > 180 && pixel(50,40)[0] < 60, 'Zoom should bring the green band into the visible crop');
   const wav = await exportFile('trim-wav','audio',{formatId:'wav',mimeType:'audio/wav',sampleRate:48000,channels:2});
   assert.equal(probe(wav).streams[0].codec_name,'pcm_s16le');
   const fallbackWav = await exportFile('fallback-mono','audio',{formatId:'wav',mimeType:'audio/wav',sampleRate:44100,channels:1},{forceFallback:true});
@@ -198,7 +232,7 @@ try {
     };
   }
   assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({ passed:true, fixtureDuration:780, cpuThrottle:4, longExport, maxUiHeartbeatMs:Math.round(heartbeat), waveformBounds, formats:['MP4/H.264+AAC','WebM/VP9+Opus','WAV','M4A','WebM audio'], checked:['trim offsets','audio silence and sound','duration','2x audio speed','muted tracks','44.1kHz mono/Blob fallback','4K','cancellation','bounded waveform/ruler','blank-bin import','zoom'], artifacts:directory },null,2));
+  console.log(JSON.stringify({ passed:true, fixtureDuration:780, cpuThrottle:4, longExport, maxUiHeartbeatMs:Math.round(heartbeat), waveformBounds, formats:['MP4/H.264+AAC','WebM/VP9+Opus','WebM/VP8+Opus','WAV','M4A','WebM audio'], checked:['trim offsets','audio silence and sound','duration','2x audio speed','muted tracks','44.1kHz mono/Blob fallback','4K','cancellation','bounded waveform/ruler','blank-bin import','zoom','caption burn-in and exclusion','photo crop and zoom pixels'], artifacts:directory },null,2));
 } finally {
   await context.close(); await browser.close(); await server.close();
   if (!process.env.KEEP_MEDIA_TEST_ARTIFACTS) await rm(directory,{recursive:true,force:true});

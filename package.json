@@ -11,7 +11,8 @@
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "test:media": "node tests/media.browser.mjs",
     "test:editor": "node tests/editor.browser.mjs",
-    "test:webkit": "node tests/webkit.browser.mjs"
+    "test:webkit": "node tests/webkit.browser.mjs",
+    "test:formats": "node tests/formats.browser.mjs"
   },
   "dependencies": {
     "@google/genai": "^1.38.0",

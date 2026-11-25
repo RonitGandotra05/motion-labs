@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { SunIcon, MoonIcon } from './Icons';
+import { SunIcon, MoonIcon, DownloadIcon } from './Icons';
 
 export interface EditorCommand {
     label: string;
@@ -10,6 +10,8 @@ export interface EditorCommand {
 }
 export type EditorMenus = Record<string, EditorCommand[]>;
 
+export type WorkspaceMode = 'edit' | 'color' | 'audio';
+
 interface MenuBarProps {
     commandMenus: EditorMenus;
     onNew: () => void;
@@ -17,36 +19,39 @@ interface MenuBarProps {
     onLoad: () => void;
     onExport: () => void;
     onExportAudio: () => void;
-    onShowShortcuts: () => void;
-    onUndo: () => void;
-    onRedo: () => void;
     onOpenSettings: () => void;
     onToggleTheme: () => void;
     isDarkMode: boolean;
-    activeWorkspace: 'source' | 'properties' | 'color';
-    onWorkspaceChange: (workspace: 'source' | 'properties' | 'color') => void;
+    activeWorkspace: WorkspaceMode;
+    onWorkspaceChange: (workspace: WorkspaceMode) => void;
 }
 
 const MenuBar: React.FC<MenuBarProps> = ({
-    onNew, onSave, onLoad, onExport, onExportAudio, onShowShortcuts, onUndo, onRedo,
+    onNew, onSave, onLoad, onExport, onExportAudio,
     onOpenSettings, onToggleTheme, isDarkMode, activeWorkspace, onWorkspaceChange, commandMenus
 }) => {
     const [activeMenu, setActiveMenu] = useState<string | null>(null);
     const [menuInMore, setMenuInMore] = useState(false);
     const headerRef = useRef<HTMLElement>(null);
+    const triggerRef = useRef<HTMLButtonElement>(null);
     useEffect(() => {
         const dismiss = (event: PointerEvent) => {
             if (!headerRef.current?.contains(event.target as Node)) setActiveMenu(null);
         };
         const escape = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') { setActiveMenu(null); return; }
+            if (event.key === 'Escape' && headerRef.current?.querySelector('[role="menu"]')) {
+                setActiveMenu(null);
+                triggerRef.current?.focus();
+                return;
+            }
             const dropdown = headerRef.current?.querySelector('[role="menu"]');
             if (dropdown && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
                 event.preventDefault();
                 const items = Array.from(dropdown.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
                 const index = items.indexOf(document.activeElement as HTMLButtonElement);
                 const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
-                    (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
+                    (index < 0 ? (event.key === 'ArrowUp' ? items.length - 1 : 0) :
+                        (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length);
                 items[next]?.focus();
             }
         };
@@ -65,18 +70,9 @@ const MenuBar: React.FC<MenuBarProps> = ({
             { label: 'Export video', action: onExport },
             { label: 'Export audio', action: onExportAudio }
         ],
-        Edit: [
-            { label: 'Undo', action: onUndo },
-            { label: 'Redo', action: onRedo },
-            { label: 'Keyboard shortcuts', action: onShowShortcuts }
-        ],
         ...commandMenus,
         More: [
-            ...Object.keys(commandMenus).map(name => ({ label: `${name} commands`, action: () => setActiveMenu(name) })),
-            { label: 'File commands', action: () => setActiveMenu('File') },
-            { label: 'Undo', action: onUndo, disabled: commandMenus.Edit?.find(item => item.label === 'Undo')?.disabled },
-            { label: 'Redo', action: onRedo, disabled: commandMenus.Edit?.find(item => item.label === 'Redo')?.disabled },
-            { label: 'Keyboard shortcuts', action: onShowShortcuts },
+            ...['File', ...Object.keys(commandMenus)].map(name => ({ label: `${name} commands`, action: () => setActiveMenu(name) })),
             { label: isDarkMode ? 'Switch to light theme' : 'Switch to dark theme', action: onToggleTheme },
             { label: 'Settings & AI key', action: onOpenSettings }
         ]
@@ -85,9 +81,13 @@ const MenuBar: React.FC<MenuBarProps> = ({
         <div className="editor-menu">
             <button className="header-menu-trigger" aria-label={name === 'More' ? 'More actions' : `${name} menu`}
                 aria-haspopup="menu" aria-expanded={activeMenu === name || name === 'More' && menuInMore && activeMenu !== null} aria-controls={`menu-${name}`}
-                onClick={() => { setMenuInMore(name === 'More'); setActiveMenu(activeMenu === name ? null : name); }}>{label}</button>
+                onClick={event => {
+                    triggerRef.current = event.currentTarget;
+                    setMenuInMore(name === 'More');
+                    setActiveMenu(activeMenu === name || name === 'More' && menuInMore && activeMenu !== null ? null : name);
+                }}>{label}</button>
             {(activeMenu === name && (name === 'More' || !menuInMore) || name === 'More' && menuInMore && activeMenu !== null && activeMenu !== 'More') && (
-                <div className="editor-dropdown" id={`menu-${name}`} aria-label={`${name === 'More' && menuInMore ? activeMenu : name} actions`}>
+                <div className="editor-dropdown" role="menu" id={`menu-${name}`} aria-label={`${name === 'More' && menuInMore ? activeMenu : name} actions`}>
                     {name === 'More' && activeMenu !== 'More' && <button role="menuitem" onClick={() => setActiveMenu('More')}>← All commands</button>}
                     {menus[name === 'More' && menuInMore ? activeMenu! : name].map(item => (
                         <button key={item.label} role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-label={item.label} aria-checked={item.checked} disabled={item.disabled}
@@ -100,23 +100,32 @@ const MenuBar: React.FC<MenuBarProps> = ({
     return (
         <header ref={headerRef} className="editor-header">
             <div className="header-main">
-                <a className="editor-brand" href="/" aria-label="Motion Labs home">
+                <div className="editor-brand">
                     <img src="/favicon.svg" alt="" width="36" height="36" />
-                    <span>motion<span className="brand-light">labs</span><small>YOUR IDEAS, IN MOTION</small></span>
-                </a>
+                    <span>Motion<span className="brand-light"> Labs</span></span>
+                </div>
+                <nav className="workspace-switcher" aria-label="Workspace">
+                    {([['edit', 'Edit'], ['color', 'Color'], ['audio', 'Audio']] as const).map(([id, name]) => (
+                        <button type="button" key={id} aria-pressed={activeWorkspace === id} className={activeWorkspace === id ? 'selected' : ''}
+                            onClick={() => onWorkspaceChange(id)}>{name}</button>
+                    ))}
+                </nav>
                 <div className="header-actions">
-                    <button className="header-button theme-button" onClick={onToggleTheme} aria-label={isDarkMode ? 'Switch to light theme' : 'Switch to dark theme'}>{isDarkMode ? <SunIcon className="w-4 h-4" /> : <MoonIcon className="w-4 h-4" />}</button>
-                    {menu('More', '•••')}
+                    <button type="button" className="header-button theme-button" onClick={onToggleTheme}
+                        aria-label={isDarkMode ? 'Switch to light theme' : 'Switch to dark theme'}>
+                        {isDarkMode ? <SunIcon className="w-4 h-4" /> : <MoonIcon className="w-4 h-4" />}
+                    </button>
+                    <button type="button" className="header-button primary" onClick={onExport}>
+                        <DownloadIcon className="w-3.5 h-3.5" /> Export
+                    </button>
+                    <div className="compact-menu">{menu('More', '•••')}</div>
                 </div>
             </div>
             <div className="header-toolbar">
-                <nav className="header-menus" aria-label="Project actions">{menu('File')}{Object.keys(commandMenus).filter(name => name !== 'File').map(name => <React.Fragment key={name}>{menu(name)}</React.Fragment>)}<button className="header-menu-trigger" onClick={onOpenSettings}>Settings</button></nav>
-                <nav className="workspace-switcher" aria-label="Workspace">
-                    {([['source', 'Source'], ['properties', 'Properties'], ['color', 'Color']] as const).map(([id, name]) => (
-                        <button key={id} aria-pressed={activeWorkspace === id} className={activeWorkspace === id ? 'selected' : ''} onClick={() => onWorkspaceChange(id)}>{name}</button>
-                    ))}
+                <nav className="header-menus" aria-label="Project actions">
+                    {menu('File')}{Object.keys(commandMenus).map(name => <React.Fragment key={name}>{menu(name)}</React.Fragment>)}
+                    <button type="button" className="header-menu-trigger" onClick={onOpenSettings}>Settings</button>
                 </nav>
-                <button className="shortcut-hint" onClick={onShowShortcuts}>Keyboard shortcuts <kbd>?</kbd></button>
             </div>
         </header>
     );
