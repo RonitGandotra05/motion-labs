@@ -145,6 +145,32 @@ try {
   // The fixture is black before the video starts at 1s. Only the caption adds light in the crop.
   assert.ok(burnedRgb.some(value => value > 220));
   assert.ok(!plainRgb.some(value => value > 20));
+  const graphicTracks = [{ id:0, name:'Video', type:'video', isVisible:true, isLocked:false }];
+  const graphicBase = {
+    trackId:0, startTime:0, duration:1.5, mediaOffset:0,
+    x:10, y:10, width:30, height:30, rotation:0, zIndex:0
+  };
+  const title = {
+    ...graphicBase, id:'animated-title', name:'Title', type:'TEXT',
+    props:{ text:'Motion Labs', backgroundColor:'#ffffff', color:'#ff0000', fontSize:24,
+      textAnimation:'fade-in', animationDuration:1, letterSpacing:4 }
+  };
+  const shape = {
+    ...graphicBase, id:'rounded-shape', name:'Shape', type:'SHAPE', x:55,
+    props:{ backgroundColor:'#00ff00', borderRadius:60 }
+  };
+  const graphics = await exportFile('title-and-shape', 'video', captionOptions, {
+    elements:[title, shape], tracks:graphicTracks, duration:1.5
+  });
+  const graphicFrame = time => ffmpeg('-ss', String(time), '-i', graphics, '-frames:v', '1',
+    '-vf', 'scale=160:90:flags=neighbor', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1');
+  const earlyGraphics = graphicFrame(0.25);
+  const finalGraphics = graphicFrame(1.25);
+  const graphicPixel = (frame, x, y) => [...frame.subarray((y * 160 + x) * 3, (y * 160 + x) * 3 + 3)];
+  assert.ok(graphicPixel(earlyGraphics, 35, 20).every(value => value >= 40 && value <= 90), 'The title should still be fading in');
+  assert.ok(graphicPixel(finalGraphics, 35, 20).every(value => value > 220), 'The title should be fully opaque after the animation');
+  assert.ok(graphicPixel(finalGraphics, 88, 9).every(value => value < 20), 'The rounded shape corner must remain black');
+  assert.ok(graphicPixel(finalGraphics, 110, 20)[1] > 220, 'The rounded shape fill should remain visible');
   const photoProject = await page.evaluate(() => {
     const canvas = document.createElement('canvas'); canvas.width = 160; canvas.height = 90;
     const ctx = canvas.getContext('2d');
@@ -163,6 +189,16 @@ try {
   assert.ok(pixel(20,40).every(value => value < 20), 'The left crop should be black');
   assert.ok(pixel(80,80).every(value => value < 20), 'The bottom crop should be black');
   assert.ok(pixel(50,40)[1] > 180 && pixel(50,40)[0] < 60, 'Zoom should bring the green band into the visible crop');
+  const shadowedPhoto = await exportFile('crop-with-shadow', 'video', captionOptions, {
+    ...photoProject,
+    elements: photoProject.elements.map(clip => ({ ...clip,
+      props: { ...clip.props, shadowColor:'#ff00ff', shadowBlur:0, shadowX:-80, shadowY:0 }
+    }))
+  });
+  const shadowFrame = ffmpeg('-i', shadowedPhoto, '-frames:v', '1', '-vf', 'scale=160:90:flags=neighbor',
+    '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1');
+  const shadowPixel = graphicPixel(shadowFrame, 35, 40);
+  assert.ok(shadowPixel[0] > 180 && shadowPixel[1] < 60 && shadowPixel[2] > 180, 'The crop must retain its offset shadow');
   const wav = await exportFile('trim-wav','audio',{formatId:'wav',mimeType:'audio/wav',sampleRate:48000,channels:2});
   assert.equal(probe(wav).streams[0].codec_name,'pcm_s16le');
   const fallbackWav = await exportFile('fallback-mono','audio',{formatId:'wav',mimeType:'audio/wav',sampleRate:44100,channels:1},{forceFallback:true});

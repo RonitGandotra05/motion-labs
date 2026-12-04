@@ -1,10 +1,10 @@
-import { cropInsets, getTransitionState, mediaObjectFit } from './mediaGeometry';
+import { cropInsets, getTextAnimation, getTransitionState, mediaObjectFit, sequencePixelScale } from './mediaGeometry';
 import { captionFontSize } from './captions';
 import { visualFilter } from './visualFilters';
 import { renderOrder } from './mediaTiming';
 import { ALL_FORMATS, AudioBufferSource, CanvasSink, CanvasSource, Input, Mp4OutputFormat, Output, UrlSource, WebMOutputFormat, type WrappedCanvas } from 'mediabunny';
 import { ElementType, type EditorElement } from '../types';
-import { checkVideoExport, getExportFrame, type ExportRenderRequest } from './exportVideo';
+import { checkVideoExport, getExportFrame, getVideoEncoderProfile, type ExportRenderRequest } from './exportVideo';
 import { audibleSource, sourceTimeAt } from './mediaTiming';
 import { renderTimelineAudio } from './timelineAudio';
 import { createExportTarget } from './exportTarget';
@@ -73,14 +73,36 @@ const drawMediaElement = (
   const sourceWidth = 'naturalWidth' in resource ? resource.naturalWidth : resource.width;
   const sourceHeight = 'naturalHeight' in resource ? resource.naturalHeight : resource.height;
   const { left, right, top, bottom } = cropInsets(el.props);
-  if (el.props.borderRadius) {
+  const pixelScale = sequencePixelScale(canvasHeight);
+  const radius = Math.max(0, el.props.borderRadius ?? 0) * pixelScale;
+  const cropX = x + left * width / 100;
+  const cropY = y + top * height / 100;
+  const cropWidth = (100 - left - right) * width / 100;
+  const cropHeight = (100 - top - bottom) * height / 100;
+  if (el.props.shadowColor) {
+    ctx.save();
     ctx.beginPath();
-    ctx.roundRect(x, y, width, height, el.props.borderRadius);
+    const extent = Math.max(canvasWidth, canvasHeight) * 4;
+    ctx.rect(cropX - extent, cropY - extent, extent * 2, extent * 2);
+    ctx.roundRect(cropX, cropY, cropWidth, cropHeight, radius);
+    ctx.clip('evenodd');
+    ctx.filter = 'none';
+    ctx.shadowColor = el.props.shadowColor;
+    ctx.shadowBlur = (el.props.shadowBlur ?? 10) * pixelScale;
+    ctx.shadowOffsetX = (el.props.shadowX ?? 4) * pixelScale;
+    ctx.shadowOffsetY = (el.props.shadowY ?? 4) * pixelScale;
+    ctx.beginPath();
+    ctx.roundRect(cropX, cropY, cropWidth, cropHeight, radius);
+    ctx.fill();
+    ctx.restore();
+  }
+  if (radius) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, width, height, radius);
     ctx.clip();
   }
   ctx.beginPath();
-  ctx.roundRect(x + left * width / 100, y + top * height / 100,
-    (100 - left - right) * width / 100, (100 - top - bottom) * height / 100, el.props.borderRadius ?? 0);
+  ctx.roundRect(cropX, cropY, cropWidth, cropHeight, radius);
   ctx.clip();
   const zoom = el.props.mediaZoom ?? 1;
 
@@ -129,33 +151,38 @@ const drawTextElement = (
   const height = (el.height / 100) * canvasHeight;
   const x = (el.x / 100) * canvasWidth;
   const y = (el.y / 100) * canvasHeight;
-  const elapsedTime = currentTime - el.startTime;
-  let textContent = el.props.text || '';
+  const pixelScale = sequencePixelScale(canvasHeight);
+  const animation = getTextAnimation(el.props, currentTime - el.startTime);
+  const radius = Math.max(0, el.props.borderRadius ?? 0) * pixelScale;
+  ctx.globalAlpha *= animation.opacity;
+  ctx.translate(x + width / 2, y + height / 2 + animation.translateY * pixelScale);
+  ctx.scale(animation.scale, animation.scale);
+  ctx.translate(-x - width / 2, -y - height / 2);
+  if (animation.blur) ctx.filter = [ctx.filter === 'none' ? '' : ctx.filter, `blur(${animation.blur * pixelScale}px)`].join(' ').trim();
 
-  if (el.props.textAnimation === 'typewriter') {
-    const animationDuration = el.props.animationDuration || 1;
-    const progress = Math.max(0, Math.min(1, elapsedTime / animationDuration));
-    textContent = textContent.slice(0, Math.floor(textContent.length * progress));
-  }
+  ctx.beginPath();
+  ctx.roundRect(x, y, width, height, radius);
+  ctx.clip();
 
   if (el.props.backgroundColor) {
     ctx.fillStyle = el.props.backgroundColor;
     ctx.fillRect(x, y, width, height);
   }
 
-  const fontSize = el.props.isCaption ? captionFontSize(canvasHeight, el.props.fontSize) : el.props.fontSize || 16;
+  const fontSize = el.props.isCaption ? captionFontSize(canvasHeight, el.props.fontSize) : (el.props.fontSize ?? 16) * pixelScale;
   const fontWeight = el.props.fontWeight || 400;
   const fontFamily = el.props.fontFamily || 'Inter, sans-serif';
   ctx.fillStyle = el.props.color || '#ffffff';
   ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
+  ctx.letterSpacing = `${(el.props.letterSpacing ?? 0) * pixelScale}px`;
   ctx.textBaseline = 'middle';
   ctx.textAlign = el.props.textAlign === 'left' ? 'left' : el.props.textAlign === 'right' ? 'right' : 'center';
 
   const lineHeight = fontSize * (el.props.lineHeight || 1.2);
-  const paddingX = 8;
-  const lines = textContent.split('\n').flatMap(line =>
+  const paddingX = (el.props.isCaption ? 4 : 8) * pixelScale;
+  const lines = animation.text.split('\n').flatMap(line =>
     line.trim() ? wrapText(ctx, line, Math.max(20, width - paddingX * 2)) : ['']);
-  const textYStart = y + (height / 2) - (((lines.length - 1) * lineHeight) / 2);
+  const textYStart = el.props.isCaption ? y + (height / 2) - (((lines.length - 1) * lineHeight) / 2) : y + paddingX + lineHeight / 2;
   const textX = el.props.textAlign === 'left'
     ? x + paddingX
     : el.props.textAlign === 'right'
@@ -164,9 +191,9 @@ const drawTextElement = (
 
   if (el.props.textShadowColor) {
     ctx.shadowColor = el.props.textShadowColor;
-    ctx.shadowBlur = el.props.textShadowBlur ?? 0;
-    ctx.shadowOffsetX = el.props.textShadowX ?? 2;
-    ctx.shadowOffsetY = el.props.textShadowY ?? 2;
+    ctx.shadowBlur = (el.props.textShadowBlur ?? 0) * pixelScale;
+    ctx.shadowOffsetX = (el.props.textShadowX ?? 2) * pixelScale;
+    ctx.shadowOffsetY = (el.props.textShadowY ?? 2) * pixelScale;
   }
 
   lines.forEach((line, index) => {
@@ -189,13 +216,16 @@ const drawShapeElement = (
   const height = (el.height / 100) * canvasHeight;
   const x = (el.x / 100) * canvasWidth;
   const y = (el.y / 100) * canvasHeight;
+  const pixelScale = sequencePixelScale(canvasHeight);
+  ctx.beginPath();
+  ctx.roundRect(x, y, width, height, Math.max(0, el.props.borderRadius ?? 0) * pixelScale);
   ctx.fillStyle = el.props.backgroundColor || '#ffffff';
-  ctx.fillRect(x, y, width, height);
+  ctx.fill();
 
   if (el.props.borderWidth && el.props.borderColor) {
     ctx.strokeStyle = el.props.borderColor;
-    ctx.lineWidth = el.props.borderWidth;
-    ctx.strokeRect(x, y, width, height);
+    ctx.lineWidth = el.props.borderWidth * pixelScale;
+    ctx.stroke();
   }
 };
 
@@ -237,11 +267,12 @@ const renderFrame = (
     ctx.globalAlpha = transition.opacity * (el.props.opacity ?? 1);
     ctx.filter = visualFilter(el.props) || 'none';
     ctx.globalCompositeOperation = !el.props.blendMode || el.props.blendMode === 'normal' ? 'source-over' : el.props.blendMode;
-    if (el.props.shadowColor) {
+    if (el.props.shadowColor && el.type !== ElementType.VIDEO && el.type !== ElementType.IMAGE) {
+      const pixelScale = sequencePixelScale(canvasHeight);
       ctx.shadowColor = el.props.shadowColor;
-      ctx.shadowBlur = el.props.shadowBlur ?? 10;
-      ctx.shadowOffsetX = el.props.shadowX ?? 4;
-      ctx.shadowOffsetY = el.props.shadowY ?? 4;
+      ctx.shadowBlur = (el.props.shadowBlur ?? 10) * pixelScale;
+      ctx.shadowOffsetX = (el.props.shadowX ?? 4) * pixelScale;
+      ctx.shadowOffsetY = (el.props.shadowY ?? 4) * pixelScale;
     }
     ctx.translate(x + (width / 2), y + (height / 2));
     ctx.translate((transition.translateX / 100) * width, (transition.translateY / 100) * height);
@@ -285,7 +316,7 @@ export const exportProjectVideo = async ({ elements, tracks = [], duration, aspe
   const ctx = content === canvas ? outputContext : content.getContext('2d', { alpha: false });
   if (!ctx || !outputContext) { await file.abort(); throw new Error('Canvas export is not available.'); }
   const output = new Output({ target: file.target, format: mp4 ? new Mp4OutputFormat({ fastStart: 'fragmented' }) : new WebMOutputFormat() });
-  const video = new CanvasSource(canvas, { codec, bitrate });
+  const video = new CanvasSource(canvas, { codec, bitrate, ...getVideoEncoderProfile(options.mimeType ?? 'video/webm', width, height, fps, bitrate) });
   const audio = audioBitrate ? new AudioBufferSource({ codec: audioCodec, bitrate: audioBitrate }) : null;
   output.addVideoTrack(video, { frameRate: fps });
   if (audio) output.addAudioTrack(audio);

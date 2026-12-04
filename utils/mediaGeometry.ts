@@ -24,6 +24,23 @@ export function mediaObjectFit(mode?: ElementProps['mediaFitMode']) {
   return mode === 'fill' ? 'cover' : mode === 'stretch' ? 'fill' : 'contain';
 }
 
+export const sequencePixelScale = (frameHeight: number) => frameHeight / 720;
+
+export function getTextAnimation(props: ElementProps, elapsed: number) {
+  const progress = Math.max(0, Math.min(1, elapsed / (props.animationDuration || 1)));
+  const easeOut = 1 - (1 - progress) ** 3;
+  const text = props.text ?? '';
+  const state = { text, opacity: 1, translateY: 0, scale: 1, blur: 0 };
+  switch (props.textAnimation) {
+    case 'typewriter': return { ...state, text: text.slice(0, Math.floor(text.length * progress)) };
+    case 'slide-up': return { ...state, opacity: easeOut, translateY: (1 - easeOut) * 50 };
+    case 'fade-in': return { ...state, opacity: progress };
+    case 'scale-up': return { ...state, opacity: progress, scale: easeOut };
+    case 'blur-in': return { ...state, opacity: progress, blur: (1 - progress) * 20 };
+    default: return state;
+  }
+}
+
 export const getTransitionState = (el: EditorElement, currentTime: number) => {
   const elapsedTime = currentTime - el.startTime;
   const remainingTime = (el.startTime + el.duration) - currentTime;

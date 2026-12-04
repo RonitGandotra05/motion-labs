@@ -1,4 +1,4 @@
-import { cropInsets, getTransitionState, mediaObjectFit } from '../../utils/mediaGeometry';
+import { cropInsets, getTextAnimation, getTransitionState, mediaObjectFit, sequencePixelScale } from '../../utils/mediaGeometry';
 import { captionFontSize } from '../../utils/captions';
 import React, { useRef, useEffect, useState } from 'react';
 import { visualFilter } from '../../utils/visualFilters';
@@ -14,6 +14,7 @@ interface VideoPreviewProps {
   elements: EditorElement[];
   selectedElementId: string | null;
   onSelectElement: (id: string | null) => void;
+  onBeginGeometryEdit: () => void;
   onUpdateElement: (id: string, updates: Partial<EditorElement>) => void;
   onTimeUpdate: (time: number) => void;
   togglePlay: () => void;
@@ -31,6 +32,7 @@ const VideoPreview = ({
   elements,
   selectedElementId,
   onSelectElement,
+  onBeginGeometryEdit,
   onUpdateElement,
   onTimeUpdate,
   togglePlay,
@@ -100,6 +102,7 @@ const VideoPreview = ({
   const [resizeHandle, setResizeHandle] = useState<string | null>(null);
   const [initialElementState, setInitialElementState] = useState<{ x: number, y: number, w: number, h: number, r: number } | null>(null);
   const [startMousePos, setStartMousePos] = useState({ x: 0, y: 0 });
+  const geometryEdited = useRef(false);
 
   // Audio Context Ref
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -258,10 +261,12 @@ const VideoPreview = ({
   }, []);
 
   const handleElementMouseDown = (e: React.MouseEvent | React.TouchEvent, element: EditorElement) => {
+    if ('button' in e && e.button !== 0) return;
     e.stopPropagation();
     // Do not prevent default unconditionally, otherwise inputs might fail, but okay for canvas drag
     onSelectElement(element.id);
     if (tracks.find(track => track.id === element.trackId)?.isLocked) return;
+    geometryEdited.current = false;
     setIsDragging(true);
 
     const clientX = 'touches' in e ? e.touches[0].clientX : (e as React.MouseEvent).clientX;
@@ -281,8 +286,10 @@ const VideoPreview = ({
   };
 
   const handleResizeMouseDown = (e: React.MouseEvent | React.TouchEvent, handle: string, element: EditorElement) => {
+    if ('button' in e && e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
+    geometryEdited.current = false;
     setIsResizing(true);
     setResizeHandle(handle);
 
@@ -311,16 +318,24 @@ const VideoPreview = ({
 
       const clientX = isTouch ? (e as TouchEvent).touches[0].clientX : (e as MouseEvent).clientX;
       const clientY = isTouch ? (e as TouchEvent).touches[0].clientY : (e as MouseEvent).clientY;
+      const updateGeometry = (updates: Partial<EditorElement>) => {
+        if (!geometryEdited.current) {
+          onBeginGeometryEdit();
+          geometryEdited.current = true;
+        }
+        onUpdateElement(selectedElementId, updates);
+      };
 
       if (isDragging) {
         // Drag Logic
         const deltaX = clientX - dragOffset.x;
         const deltaY = clientY - dragOffset.y;
+        if (!geometryEdited.current && !deltaX && !deltaY) return;
 
         const deltaXPercent = (deltaX / rect.width) * 100;
         const deltaYPercent = (deltaY / rect.height) * 100;
 
-        onUpdateElement(selectedElementId, {
+        updateGeometry({
           x: initialElementState.x + deltaXPercent,
           y: initialElementState.y + deltaYPercent
         });
@@ -329,6 +344,7 @@ const VideoPreview = ({
         // Resize Logic with Rotation Support
         const deltaX = clientX - startMousePos.x;
         const deltaY = clientY - startMousePos.y;
+        if (!geometryEdited.current && !deltaX && !deltaY) return;
 
         // Convert screen delta to local delta (rotated)
         const rad = (initialElementState.r * Math.PI) / 180;
@@ -396,9 +412,7 @@ const VideoPreview = ({
         const shouldLockAspectRatio = selectedElement?.lockAspectRatio;
 
         if (shouldLockAspectRatio) {
-          const lockedAspectRatio =
-            selectedElement?.props.sourceAspectRatio ||
-            (initialElementState.w > 0 && initialElementState.h > 0 ? initialElementState.w / initialElementState.h : 1);
+          const lockedAspectRatio = initialElementState.w / Math.max(1, initialElementState.h);
 
           const originalCenterX = initialElementState.x + (initialElementState.w / 2);
           const originalCenterY = initialElementState.y + (initialElementState.h / 2);
@@ -417,7 +431,7 @@ const VideoPreview = ({
             adjustedHeight = Math.max(1, initialElementState.h * scale);
           }
 
-          onUpdateElement(selectedElementId, {
+          updateGeometry({
             x: originalCenterX - (adjustedWidth / 2),
             y: originalCenterY - (adjustedHeight / 2),
             width: Math.max(1, adjustedWidth),
@@ -426,7 +440,7 @@ const VideoPreview = ({
           return;
         }
 
-        onUpdateElement(selectedElementId, {
+        updateGeometry({
           x: newX,
           y: newY,
           width: nextWidth,
@@ -446,12 +460,14 @@ const VideoPreview = ({
       window.addEventListener('mouseup', handleMouseUp);
       window.addEventListener('touchmove', handleMouseMove, { passive: false });
       window.addEventListener('touchend', handleMouseUp);
+      window.addEventListener('touchcancel', handleMouseUp);
     }
     return () => {
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
       window.removeEventListener('touchmove', handleMouseMove);
       window.removeEventListener('touchend', handleMouseUp);
+      window.removeEventListener('touchcancel', handleMouseUp);
     };
   }, [isDragging, isResizing, selectedElementId, dragOffset, startMousePos, initialElementState]);
 
@@ -468,43 +484,10 @@ const VideoPreview = ({
     const transition = getTransitionState(el, currentTime);
     const crop = cropInsets(el.props);
 
-    // Text Animation Logic
-    let textContent = el.props.text;
-    let textAnimOpacity = 1;
-    let textAnimTransform = '';
-    let textAnimBlur = 0;
-
-    if (el.type === ElementType.TEXT && el.props.textAnimation && el.props.textAnimation !== 'none') {
-      const animDuration = el.props.animationDuration || 1;
-      if (elapsedTime < animDuration) {
-        const p = elapsedTime / animDuration;
-        const easeOut = 1 - Math.pow(1 - p, 3); // Cubic ease out
-
-        switch (el.props.textAnimation) {
-          case 'typewriter':
-            if (textContent) {
-              const len = Math.floor(textContent.length * p);
-              textContent = textContent.slice(0, len);
-            }
-            break;
-          case 'slide-up':
-            textAnimTransform = `translateY(${(1 - easeOut) * 50}px)`; // Slide up 50px
-            textAnimOpacity = easeOut;
-            break;
-          case 'fade-in':
-            textAnimOpacity = p;
-            break;
-          case 'scale-up':
-            textAnimTransform = `scale(${easeOut})`;
-            textAnimOpacity = p;
-            break;
-          case 'blur-in':
-            textAnimBlur = (1 - p) * 20;
-            textAnimOpacity = p;
-            break;
-        }
-      }
-    }
+    const frameHeight = Math.min(stageSize.height, stageSize.width / parsedAspectRatio);
+    const pixelScale = frameHeight ? sequencePixelScale(frameHeight) : 1;
+    const textAnimation = el.type === ElementType.TEXT ? getTextAnimation(el.props, elapsedTime) : undefined;
+    const shadow = el.props.shadowColor && `${(el.props.shadowX ?? 4) * pixelScale}px ${(el.props.shadowY ?? 4) * pixelScale}px ${(el.props.shadowBlur ?? 10) * pixelScale}px ${el.props.shadowColor}`;
 
     const style: React.CSSProperties = {
       position: 'absolute',
@@ -526,38 +509,38 @@ const VideoPreview = ({
       justifyContent: 'center',
       boxSizing: 'border-box',
       opacity: transition.opacity,
+      filter: shadow && (el.type === ElementType.VIDEO || el.type === ElementType.IMAGE) ? `drop-shadow(${shadow})` : undefined,
     };
 
     const contentStyle: React.CSSProperties = {
       backgroundColor: el.props.backgroundColor,
       color: el.props.color || 'white',
-      borderRadius: el.props.borderRadius ? `${el.props.borderRadius}px` : '0',
-      fontSize: el.props.isCaption ? captionFontSize(Math.min(stageSize.height, stageSize.width / parsedAspectRatio), el.props.fontSize) :
-        el.props.fontSize ? `${el.props.fontSize}px` : '16px',
-      opacity: (el.props.opacity ?? 1) * textAnimOpacity,
+      borderRadius: `${Math.max(0, el.props.borderRadius ?? 0) * pixelScale}px`,
+      fontSize: el.props.isCaption ? captionFontSize(frameHeight, el.props.fontSize) : (el.props.fontSize ?? 16) * pixelScale,
+      opacity: (el.props.opacity ?? 1) * (textAnimation?.opacity ?? 1),
       width: '100%',
       height: '100%',
       display: 'flex',
       alignItems: el.type === ElementType.TEXT && !el.props.isCaption ? 'flex-start' : 'center',
-      justifyContent: el.props.textAlign || 'center',
+      justifyContent: el.props.textAlign === 'left' ? 'flex-start' : el.props.textAlign === 'right' ? 'flex-end' : 'center',
       overflow: 'hidden',
-      border: el.props.borderWidth ? `${el.props.borderWidth}px solid ${el.props.borderColor || 'black'}` : 'none',
+      border: el.props.borderWidth ? `${el.props.borderWidth * pixelScale}px solid ${el.props.borderColor || 'black'}` : 'none',
+      padding: el.props.isCaption ? `0 ${4 * pixelScale}px` : `${8 * pixelScale}px`,
       pointerEvents: 'none',
       // Text styling
       fontFamily: el.props.fontFamily || 'Inter, sans-serif',
       fontWeight: el.props.fontWeight || 400,
       textAlign: el.props.textAlign || 'center',
-      letterSpacing: el.props.letterSpacing ? `${el.props.letterSpacing}px` : undefined,
+      letterSpacing: el.props.letterSpacing ? `${el.props.letterSpacing * pixelScale}px` : undefined,
       lineHeight: el.props.lineHeight || 1.2,
       // Text Animation Transform
-      transform: textAnimTransform,
+      transform: textAnimation ? `translateY(${textAnimation.translateY * pixelScale}px) scale(${textAnimation.scale})` : undefined,
       // Text shadow
       textShadow: el.props.textShadowColor ?
-        `${el.props.textShadowX ?? 2}px ${el.props.textShadowY ?? 2}px ${el.props.textShadowBlur ?? 0}px ${el.props.textShadowColor}` : undefined,
+        `${(el.props.textShadowX ?? 2) * pixelScale}px ${(el.props.textShadowY ?? 2) * pixelScale}px ${(el.props.textShadowBlur ?? 0) * pixelScale}px ${el.props.textShadowColor}` : undefined,
       // Drop shadow (box-shadow)
-      boxShadow: el.props.shadowColor ?
-        `${el.props.shadowX ?? 4}px ${el.props.shadowY ?? 4}px ${el.props.shadowBlur ?? 10}px ${el.props.shadowColor}` : undefined,
-      filter: [textAnimBlur > 0 ? `blur(${textAnimBlur}px)` : '', visualFilter(el.props)].filter(Boolean).join(' ') || undefined,
+      boxShadow: shadow || undefined,
+      filter: [textAnimation?.blur ? `blur(${textAnimation.blur * pixelScale}px)` : '', visualFilter(el.props)].filter(Boolean).join(' ') || undefined,
       // Blend Mode
       mixBlendMode: el.props.blendMode as React.CSSProperties['mixBlendMode'] || undefined,
     };
@@ -634,8 +617,8 @@ const VideoPreview = ({
         )}
 
         {(el.type === ElementType.TEXT || el.type === ElementType.SHAPE) && (
-          <div style={contentStyle} className={`whitespace-pre-wrap text-center ${el.props.isCaption ? 'px-1' : 'p-2'}`}>
-            {textContent}
+          <div style={contentStyle} className="whitespace-pre-wrap">
+            {textAnimation?.text ?? el.props.text}
           </div>
         )}
 

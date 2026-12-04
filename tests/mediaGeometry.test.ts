@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { aiffToWav } from '../utils/aiff.ts';
-import { centeredCrop, cropInsets, getTransitionState, naturalFrameHeight } from '../utils/mediaGeometry.ts';
+import { centeredCrop, cropInsets, getTextAnimation, getTransitionState, naturalFrameHeight, sequencePixelScale } from '../utils/mediaGeometry.ts';
+
+test('title animation values match at all render sizes and finish at full strength', () => {
+  const title = { text: 'Motion Labs!', animationDuration: 2 };
+  assert.equal(getTextAnimation({ ...title, textAnimation: 'typewriter' }, 1).text, 'Motion');
+  assert.equal(getTextAnimation({ ...title, textAnimation: 'slide-up' }, 1).translateY, 6.25);
+  assert.equal(getTextAnimation({ ...title, textAnimation: 'fade-in' }, 1).opacity, 0.5);
+  assert.equal(getTextAnimation({ ...title, textAnimation: 'scale-up' }, 1).scale, 0.875);
+  assert.equal(getTextAnimation({ ...title, textAnimation: 'blur-in' }, 1).blur, 10);
+  assert.equal(getTextAnimation({ ...title, textAnimation: 'blur-in' }, 3).blur, 0);
+  assert.equal(sequencePixelScale(360), 0.5);
+  assert.equal(sequencePixelScale(2160), 3);
+});
 import type { EditorElement } from '../types';
 
 test('crop ratios apply around the center and keep at least one percent visible', () => {

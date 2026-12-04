@@ -201,10 +201,10 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ element, onUpdate, on
                                 <option value="none">None</option>
                                 <option value="fade">Fade In</option>
                                 <option value="dissolve">Dissolve</option>
-                                <option value="wipe-left">Wipe Left</option>
-                                <option value="wipe-right">Wipe Right</option>
-                                <option value="wipe-up">Wipe Up</option>
-                                <option value="wipe-down">Wipe Down</option>
+                                <option value="wipe-left">Slide Left</option>
+                                <option value="wipe-right">Slide Right</option>
+                                <option value="wipe-up">Slide Up</option>
+                                <option value="wipe-down">Slide Down</option>
                                 <option value="zoom-in">Zoom In</option>
                                 <option value="zoom-out">Zoom Out</option>
                             </select>
@@ -239,10 +239,10 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ element, onUpdate, on
                                 <option value="none">None</option>
                                 <option value="fade">Fade Out</option>
                                 <option value="dissolve">Dissolve</option>
-                                <option value="wipe-left">Wipe Left</option>
-                                <option value="wipe-right">Wipe Right</option>
-                                <option value="wipe-up">Wipe Up</option>
-                                <option value="wipe-down">Wipe Down</option>
+                                <option value="wipe-left">Slide Left</option>
+                                <option value="wipe-right">Slide Right</option>
+                                <option value="wipe-up">Slide Up</option>
+                                <option value="wipe-down">Slide Down</option>
                                 <option value="zoom-in">Zoom In</option>
                                 <option value="zoom-out">Zoom Out</option>
                             </select>
@@ -969,7 +969,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ element, onUpdate, on
                                 <span className="text-xs text-gray-500 dark:text-gray-400">Opacity</span>
                                 <input
                                     type="range" min="0" max="1" step="0.1"
-                                    value={element.props.opacity || 1}
+                                    value={element.props.opacity ?? 1}
                                     onChange={(e) => handleChange('opacity', Number(e.target.value))}
                                     className="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer mt-2"
                                 />

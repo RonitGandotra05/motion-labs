@@ -108,12 +108,34 @@ export const getExportFrame = (aspectRatio: string, presetId: ExportPreset['id']
   return { ...output, contentWidth: width, contentHeight: height };
 };
 
+export function getVideoEncoderProfile(mimeType: string, width: number, height: number, fps: number, bitrate: number) {
+  if (mimeType !== 'video/mp4' || navigator.vendor !== 'Apple Computer, Inc.') return {};
+
+  // WebKit's Main and High profile encoders can stall under muxer backpressure.
+  // Use Baseline with a level that covers the chosen frame size, rate and bitrate.
+  const macroblocks = Math.ceil(width / 16) * Math.ceil(height / 16);
+  const levels = [
+    { id: '1f', frame: 3600, second: 108000, mbps: 14 },
+    { id: '20', frame: 5120, second: 216000, mbps: 20 },
+    { id: '28', frame: 8192, second: 245760, mbps: 20 },
+    { id: '29', frame: 8192, second: 245760, mbps: 50 },
+    { id: '2a', frame: 8704, second: 522240, mbps: 50 },
+    { id: '32', frame: 22080, second: 589824, mbps: 135 },
+    { id: '33', frame: 36864, second: 983040, mbps: 240 },
+    { id: '34', frame: 36864, second: 2073600, mbps: 240 },
+    { id: '3c', frame: 139264, second: 4177920, mbps: 240 }
+  ];
+  const level = levels.find(limit => macroblocks <= limit.frame && macroblocks * fps <= limit.second &&
+    bitrate <= limit.mbps * 1_000_000);
+  return { fullCodecString: `avc1.4200${level?.id ?? '3e'}` };
+}
+
 export const checkVideoExport = async (mimeType: string, width: number, height: number, fps: number, bitrate: number, audioBitrate?: number) => {
   const { canEncodeAudio, canEncodeVideo } = await import('mediabunny');
   const mp4 = mimeType === 'video/mp4';
   const codec = mp4 ? 'avc' : mimeType.includes('vp8') ? 'vp8' : 'vp9';
   // Mediabunny passes the additional options through to the WebCodecs config.
-  const config = { width, height, bitrate, framerate: fps };
+  const config = { width, height, bitrate, framerate: fps, ...getVideoEncoderProfile(mimeType, width, height, fps, bitrate) };
   if (!await canEncodeVideo(codec, config)) return 'This browser cannot encode this resolution, frame rate and format together. Try a lower setting or change formats.';
   if (audioBitrate && !await canEncodeAudio(mp4 ? 'aac' : 'opus', { sampleRate: 48000, numberOfChannels: 2, bitrate: audioBitrate })) {
     return 'This browser cannot encode audio in this format. Choose another video format or try another browser.';

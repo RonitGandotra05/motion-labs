@@ -1726,6 +1726,7 @@ function App() {
       elements={project.elements}
       selectedElementId={project.selectedElementId}
       onSelectElement={handleSelectElement}
+      onBeginGeometryEdit={saveToHistory}
       onUpdateElement={handleUpdateElement}
       onTimeUpdate={handleSeek}
       togglePlay={togglePlay}

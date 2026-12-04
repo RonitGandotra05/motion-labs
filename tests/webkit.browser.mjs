@@ -70,6 +70,23 @@ try {
   await (await backup).saveAs(file);
   assert.ok((await stat(file)).size >= (await stat(source)).size);
 
+  await menu('File', 'Export video');
+  const exportDialog = page.getByRole('dialog', { name:'Export settings' });
+  await exportDialog.getByRole('button', { name:/^HD 720p/ }).click();
+  const exportDownload = page.waitForEvent('download', { timeout: 45000 });
+  await button('Export Video', exportDialog).click();
+  const exported = path.join(directory, 'webkit-export.mp4');
+  await (await exportDownload).saveAs(exported);
+  const { streams } = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-count_frames', '-show_streams', '-of', 'json', exported]));
+  const video = streams.find(stream => stream.codec_type === 'video');
+  assert.equal(video.codec_name, 'h264');
+  assert.equal(video.width, 1280);
+  assert.equal(video.height, 720);
+  assert.equal(video.avg_frame_rate, '30/1');
+  assert.equal(Number(video.nb_read_frames), 360);
+  assert.ok(streams.some(stream => stream.codec_name === 'aac' && stream.channels === 2));
+  await exportDialog.waitFor({ state:'hidden' });
+
   await menu('Edit', 'Select all');
   await menu('Clip', 'Delete');
   await page.getByRole('status', { name: 'Project autosave' }).getByText('Project saved locally').waitFor();
@@ -78,7 +95,7 @@ try {
   await page.locator('[data-media-asset]').waitFor({ state: 'detached' });
   assert.deepEqual(await dbCounts(), [0, 0]);
   assert.deepEqual(errors, []);
-  console.log(`WebKit passed media import, linked playback, refresh, backup download, and deletion. IndexedDB chunks used: ${chunks}.`);
+  console.log(`WebKit passed media import, linked playback, refresh, backup, verified MP4 export, and deletion. IndexedDB chunks used: ${chunks}.`);
 } finally {
   await browser.close();
   await server.close();
