@@ -96,7 +96,7 @@ const Timeline: React.FC<TimelineProps> = ({
   const [snapIndicator, setSnapIndicator] = useState<{ time: number } | null>(null);
   const [gapContextMenu, setGapContextMenu] = useState<{ x: number; y: number; trackId: number; gapStart: number; gapEnd: number } | null>(null);
   const [selectedGap, setSelectedGap] = useState<{ trackId: number; gapStart: number; gapEnd: number } | null>(null);
-  const [dropTrackId, setDropTrackId] = useState<number | null>(null);
+  const [assetDrop, setAssetDrop] = useState<{ trackId: number; time: number } | null>(null);
 
   const getTrackRowHeight = (track: Track) => track.type === 'audio' ? 58 : 40;
   const [waveformScale, setWaveformScale] = useState(1);
@@ -276,6 +276,9 @@ const Timeline: React.FC<TimelineProps> = ({
       }
     };
     const stop = () => {
+      if (dragState?.mode === 'move' && !didEdit.current && selectedElementIds.length > 1) {
+        onSelectElement(dragState.id);
+      }
       setDragState(null);
       setPan(null);
       setIsDraggingPlayhead(false);
@@ -293,7 +296,8 @@ const Timeline: React.FC<TimelineProps> = ({
       window.removeEventListener('touchend', stop);
       window.removeEventListener('touchcancel', stop);
     };
-  }, [isDraggingPlayhead, dragState, pan, pixelsPerSecond, currentTime, elements, tracks, markers, onSeek, onEditClips, snapToNearestPoint]);
+  }, [isDraggingPlayhead, dragState, pan, pixelsPerSecond, currentTime, elements, tracks, markers,
+    selectedElementIds, onSelectElement, onSeek, onEditClips, snapToNearestPoint]);
 
   // -- Library Asset Drop Logic --
   const canDropAsset = (event: React.DragEvent, track: Track) => {
@@ -305,23 +309,31 @@ const Timeline: React.FC<TimelineProps> = ({
       (types.includes(ASSET_DRAG_TYPE_PREFIX + 'video') || types.includes(ASSET_DRAG_TYPE_PREFIX + 'image'));
   };
 
+  const getAssetDropTime = (event: React.DragEvent) => {
+    const { left } = event.currentTarget.getBoundingClientRect();
+    const time = Math.max(0, (event.clientX - left - trackHeaderWidth) / pixelsPerSecond);
+    const points = [0, currentTime, ...markers.map(marker => marker.time),
+      ...elements.flatMap(element => [element.startTime, element.startTime + element.duration])];
+    return snapToNearestPoint(time, points, event.shiftKey).snapped;
+  };
+
   const handleDragOver = (event: React.DragEvent, track: Track) => {
     if (!event.dataTransfer.types.includes(ASSET_DRAG_ID)) return;
     event.preventDefault();
     const accepted = canDropAsset(event, track);
     event.dataTransfer.dropEffect = accepted ? 'copy' : 'none';
-    setDropTrackId(accepted ? track.id : null);
+    const time = accepted ? getAssetDropTime(event) : undefined;
+    setAssetDrop(previous => time === undefined ? null : previous?.trackId === track.id && previous.time === time
+      ? previous : { trackId: track.id, time });
   };
 
   const handleDrop = (event: React.DragEvent, track: Track) => {
-    setDropTrackId(null);
+    setAssetDrop(null);
     if (!canDropAsset(event, track)) return;
     event.preventDefault();
     const assetId = event.dataTransfer.getData(ASSET_DRAG_ID);
     if (!assetId) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const x = event.clientX - rect.left - trackHeaderWidth;
-    onAddAsset?.(assetId, track.id, Math.max(0, x / pixelsPerSecond));
+    onAddAsset?.(assetId, track.id, getAssetDropTime(event));
   };
 
   const formatTimecode = (seconds: number) => {
@@ -734,11 +746,13 @@ const Timeline: React.FC<TimelineProps> = ({
               <React.Fragment key={track.id}>
                 <div
                   data-track-id={track.id}
-                  data-asset-drop={dropTrackId === track.id}
+                  data-asset-drop={assetDrop?.trackId === track.id}
                   onDragEnter={event => handleDragOver(event, track)}
                   onDragOver={event => handleDragOver(event, track)}
                   onDragLeave={event => {
-                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropTrackId(null);
+                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                      setAssetDrop(previous => previous?.trackId === track.id ? null : previous);
+                    }
                   }}
                   onDrop={event => handleDrop(event, track)}
                   className="relative"
@@ -759,6 +773,11 @@ const Timeline: React.FC<TimelineProps> = ({
                     trackCount={tracks.length}
                     trackLabel={getTrackLabel(track)}
                   />
+
+                  {assetDrop?.trackId === track.id && (
+                    <div aria-hidden="true" className="absolute inset-y-0 z-30 w-0.5 bg-pp-accent pointer-events-none"
+                      style={{ left: trackHeaderWidth + assetDrop.time * pixelsPerSecond }} />
+                  )}
 
                   {gaps.map((gap, gapIndex) => (
                     <button

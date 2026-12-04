@@ -60,10 +60,14 @@ export async function loadProjectFromFile(file: File) {
     contents = await file.text();
   }
   const project: Manifest = JSON.parse(contents);
+  const marks = project.sequenceMarks;
+  const invalidMarks = marks !== undefined && (!marks || typeof marks !== 'object' || Array.isArray(marks) ||
+    [marks.in, marks.out].some(time => time !== undefined && (!Number.isFinite(time) || time < 0)) ||
+    (marks.in !== undefined && marks.out !== undefined && marks.in >= marks.out));
   if (project.version !== (binary ? 2 : 1) || !Array.isArray(project.assets) ||
       !Array.isArray(project.tracks) || !Array.isArray(project.elements) ||
       (project.markers !== undefined && !Array.isArray(project.markers)) ||
-      (project.aspectRatio !== undefined && !/^([1-9]\d?):([1-9]\d?)$/.test(project.aspectRatio))) {
+      (project.aspectRatio !== undefined && !/^([1-9]\d?):([1-9]\d?)$/.test(project.aspectRatio)) || invalidMarks) {
     throw new Error('Invalid or unsupported Motion Labs project file.');
   }
   const assetIds = new Set<string>();
@@ -104,7 +108,8 @@ export async function loadProjectFromFile(file: File) {
       elements: withoutBlobUrls(project.elements).map(clip => clip.assetId ? { ...clip, assetId: idMap.get(clip.assetId) } : clip),
       tracks: project.tracks,
       markers: project.markers,
-      aspectRatio: project.aspectRatio
+      aspectRatio: project.aspectRatio,
+      sequenceMarks: marks
     } satisfies ProjectSnapshot,
     files: media
   };

@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { ElementType, type Track } from '../../types';
 import { ASSET_DRAG_ID } from '../../constants';
 import MonitorTransport from '../ui/MonitorTransport';
+import { readVideoFrameRate } from '../../utils/exportQuality';
 
 export interface SourceClip {
     name: string;
@@ -39,6 +40,7 @@ const SourceMonitorPanel: React.FC<SourceMonitorPanelProps> = ({ clip, tracks, o
     const [audioTrack, setAudioTrack] = useState('auto');
     const [outPoint, setOutPoint] = useState<number | null>(null);
     const [assetOver, setAssetOver] = useState(false);
+    const [cadence, setCadence] = useState<{ src: string; fps: number }>();
     const videoRef = useRef<HTMLVideoElement>(null);
     const audioRef = useRef<HTMLAudioElement>(null);
 
@@ -93,6 +95,16 @@ const SourceMonitorPanel: React.FC<SourceMonitorPanelProps> = ({ clip, tracks, o
     const isVideo = clip?.type === ElementType.VIDEO;
     const isAudio = clip?.type === ElementType.AUDIO;
     const isImage = clip?.type === ElementType.IMAGE;
+    const videoSrc = isVideo ? clip?.src : undefined;
+    useEffect(() => {
+        if (!videoSrc) return;
+        let active = true;
+        void readVideoFrameRate(videoSrc).catch(() => 0).then(fps => {
+            if (active) setCadence({ src: videoSrc, fps: fps || 30 });
+        });
+        return () => { active = false; };
+    }, [videoSrc]);
+    const sourceFps = cadence?.src === videoSrc ? cadence?.fps : undefined;
     const scale = monitorZoom === 'fit' ? 1 : Number(monitorZoom) / 100;
     const zoomStyle = { transform: `scale(${scale})` };
 
@@ -221,7 +233,8 @@ const SourceMonitorPanel: React.FC<SourceMonitorPanelProps> = ({ clip, tracks, o
                 onSeek={handleSeek}
                 onTogglePlay={togglePlay}
                 disabled={!duration || failed || isImage}
-                stepAmount={1 / 30}
+                frameRate={sourceFps}
+                frameStepDisabled={isVideo && sourceFps === undefined}
                 leftControls={clip && !isAudio && !failed && (
                     <select
                         aria-label="Source zoom"

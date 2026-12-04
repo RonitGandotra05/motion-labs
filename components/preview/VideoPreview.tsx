@@ -772,8 +772,8 @@ const VideoPreview = ({
               <button
                 onClick={() => onResetSelectedMediaToFrame()}
                 className="pp-icon-btn h-6 w-6 border border-transparent text-pp-text-dim"
-                aria-label="Fit selected media to frame"
-                data-tip="Fit selected media to frame"
+                aria-label="Reset selected clip geometry"
+                data-tip="Reset the selected clip’s position, size, and rotation"
               >
                 <span className="text-[11px]">↺</span>
               </button>

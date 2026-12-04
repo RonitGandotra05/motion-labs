@@ -26,6 +26,11 @@ export interface Marker {
   note?: string;
 }
 
+export interface SequenceMarks {
+  in?: number;
+  out?: number;
+}
+
 export interface ElementProps {
   text?: string;
   isCaption?: boolean;

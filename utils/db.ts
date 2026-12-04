@@ -1,4 +1,4 @@
-import { ElementType, EditorElement, Marker, Track } from "../types";
+import { ElementType, EditorElement, Marker, Track, type SequenceMarks } from "../types";
 
 const DB_NAME = 'ReactFrameDB';
 const MEDIA_STORE = 'media_assets';
@@ -30,6 +30,7 @@ export interface ProjectSnapshot {
   tracks: Track[];
   markers?: Marker[];
   aspectRatio?: string;
+  sequenceMarks?: SequenceMarks;
 }
 
 export interface ProjectIdentity {
@@ -316,7 +317,8 @@ const conflictMessage = 'This project was changed in another tab. Save a backup 
 function versionedProject(project: ProjectSnapshot, identity: ProjectIdentity, id = 'current'): SavedProject {
   return {
     id, ...identity, revision: crypto.randomUUID(), updatedAt: Date.now(),
-    elements: withoutBlobUrls(project.elements), tracks: project.tracks, markers: project.markers, aspectRatio: project.aspectRatio
+    elements: withoutBlobUrls(project.elements), tracks: project.tracks, markers: project.markers,
+    aspectRatio: project.aspectRatio, sequenceMarks: project.sequenceMarks
   };
 }
 

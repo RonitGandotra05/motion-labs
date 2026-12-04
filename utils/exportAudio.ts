@@ -121,4 +121,9 @@ export const getSupportedAudioFormats = (): ExportAudioFormatOption[] => {
   return formats;
 };
 
-export const exportProjectAudio = async (request: ExportAudioRenderRequest) => (await import('./renderAudio')).exportProjectAudio(request);
+export const exportProjectAudio = async (request: ExportAudioRenderRequest) => {
+  const renderer = await import('./renderAudio').catch(error => {
+    throw new Error('The audio exporter could not load. Once your project is saved, reload Motion Labs and try again.', { cause: error });
+  });
+  return renderer.exportProjectAudio(request);
+};

@@ -12,6 +12,7 @@ const file = name => path.join(dir, name);
 const main = file('baseline.mp4');
 ffmpeg('-f','lavfi','-i','testsrc2=size=160x90:rate=24:duration=2','-f','lavfi','-i',
   'aevalsrc=0.12*sin(2*PI*375*t)|0.3*sin(2*PI*550*t):s=48000:d=2','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-shortest',main);
+ffmpeg('-f','lavfi','-i','testsrc2=size=160x90:rate=60:duration=1','-c:v','libx264','-pix_fmt','yuv420p',file('native60.mp4'));
 ffmpeg('-i',main,'-c','copy',file('quicktime.mov'));
 ffmpeg('-i',main,'-c','copy',file('matroska.mkv'));
 ffmpeg('-i',main,'-c:v','libvpx-vp9','-c:a','libopus',file('vp9.webm'));
@@ -24,7 +25,7 @@ for (const [name,codec] of audioFiles) ffmpeg('-i',main,'-vn','-c:a',codec,file(
 for (const name of ['photo.png','photo.jpg','photo.bmp','photo.gif']) ffmpeg('-i',main,'-frames:v','1',file(name));
 await writeFile(file('graphic.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="#2988a7"/></svg>');
 await writeFile(file('unreadable.mov'), 'this is not a media file');
-const videos = ['baseline.mp4','quicktime.mov','matroska.mkv','vp9.webm','vp8.webm'];
+const videos = ['baseline.mp4','native60.mp4','quicktime.mov','matroska.mkv','vp9.webm','vp8.webm'];
 const images = ['photo.png','photo.jpg','photo.bmp','photo.gif','graphic.svg'];
 const server = await createServer({ server: { port: 0, host: '127.0.0.1' } });
 await server.listen();
@@ -91,6 +92,14 @@ try {
     await source.locator('video').waitFor();
     await page.waitForFunction(() => document.querySelector('#source-panel video')?.readyState >= 2);
     assert.ok(await button('Play', source).isEnabled(), name);
+    const fps = name === 'baseline.mp4' ? 24 : name === 'native60.mp4' ? 60 : undefined;
+    if (fps) {
+      await button('Next frame', source).click();
+      const time = await source.locator('video').evaluate(video => video.currentTime);
+      assert.ok(Math.abs(time - 1 / fps) < 0.002, `${name} stepped to ${time}`);
+      await button('Previous frame', source).click();
+      assert.ok(await source.locator('video').evaluate(video => video.currentTime < 0.002), name);
+    }
   }
   for (const [name] of audioFiles) {
     await asset(name).click();
@@ -144,6 +153,14 @@ try {
   await clipItems.nth(1).waitFor();
   assert.equal(await program.getByLabel('Sequence aspect ratio').inputValue(),'1:1');
   assert.equal((await savedElements()).find(clip => clip.id === media.id).props.mediaZoom,3);
+  await page.locator(`[data-clip-id="${media.id}"]`).click();
+  await button('Fit', inspector).click();
+  assert.equal((await savedElements()).find(clip => clip.id === media.id).props.mediaZoom, 3);
+  await button('Fit and reset zoom', inspector).click();
+  assert.equal(await button('Fit', inspector).getAttribute('aria-pressed'), 'false');
+  assert.equal(await button('Fit and reset zoom', inspector).getAttribute('aria-pressed'), 'true');
+  assert.equal((await savedElements()).find(clip => clip.id === media.id).props.mediaZoom, 1);
+  await inspector.getByLabel('Media zoom', { exact: true }).press('End');
 
   if (engine === chromium) {
     await button('Export').click();

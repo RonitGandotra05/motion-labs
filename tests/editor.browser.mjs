@@ -123,6 +123,7 @@ try {
   await button('Switch to dark theme').click();
   await page.locator('#media-import').setInputFiles([source, silent, broken]);
   await page.getByText('Could not import media', { exact: true }).waitFor();
+  await page.getByText(/broken\.mp4.*Check that it plays in another app/).waitFor();
   await button('OK').click();
   assert.equal(await page.locator('[data-media-asset]').count(), 2);
   await button('Grid').click();
@@ -143,7 +144,22 @@ try {
   assert.equal((await saved()).elements.length, 0);
   await media('silent.mp4').dragTo(firstVideoLane, { targetPosition: { x: 70, y: 20 } });
   await clips.first().waitFor();
-  assert.equal((await saved()).elements[0].name, 'silent.mp4');
+  const dropped = (await saved()).elements[0];
+  assert.equal(dropped.name, 'silent.mp4');
+  const secondVideoLane = page.locator('[data-track-id]', { has: button('Lock V2') }).locator('.timeline-track-lane');
+  const firstClipStart = await clips.first().evaluate(clip => parseFloat(clip.style.left));
+  await media('silent.mp4').dragTo(secondVideoLane, { targetPosition: { x: firstClipStart + 5, y: 20 } });
+  await clips.nth(1).waitFor();
+  const snapped = (await saved()).elements.find(clip => clip.id !== dropped.id);
+  assert.notEqual(snapped.trackId, dropped.trackId);
+  assert.equal(snapped.startTime, dropped.startTime);
+  await menu('Edit', 'Undo');
+  await clips.first().click();
+  await programDock.focus();
+  await page.keyboard.press('ArrowRight');
+  assert.equal((await saved()).elements[0].x, dropped.x + 1);
+  await menu('Edit', 'Undo');
+  assert.equal((await saved()).elements[0].x, dropped.x);
   await menu('Edit', 'Undo');
   await media('clip.mp4').dragTo(sourceDock);
   await sourceMonitor.locator('video').waitFor();
@@ -169,6 +185,14 @@ try {
   assert.equal(project.elements.length, 2);
   assert.ok(project.elements.every(clip => Math.abs(clip.duration - 5) < 0.05 && Math.abs(clip.mediaOffset - 0.5) < 0.05));
   assert.equal(new Set(project.elements.map(clip => clip.groupId)).size, 1);
+  const linkedAudio = project.elements.find(clip => clip.type === 'AUDIO');
+  await menu('Clip', 'Ungroup clips');
+  await page.locator(`[data-clip-id="${linkedAudio.id}"]`).click();
+  await menu('Clip', 'Delete');
+  assert.deepEqual((await saved()).elements.map(clip => clip.type), ['VIDEO']);
+  await menu('Edit', 'Undo');
+  await menu('Edit', 'Undo');
+  assert.ok((await saved()).elements.every(clip => clip.groupId));
   assert.equal(await program.locator('video').count(), 1);
   await button('Play', program).click();
   await page.waitForFunction(() => Number(document.querySelector('[role="meter"]')?.getAttribute('aria-valuenow')) > 0);
@@ -293,14 +317,27 @@ try {
   project = await saved();
   assert.equal(project.aspectRatio, '9:16');
   assert.ok(Math.abs(project.markers[0].time - 1) < 0.06);
+  await seek(2);
+  await programDock.focus();
+  await page.keyboard.press('Alt+Shift+m');
+  assert.ok(Math.abs(Number(await program.getByRole('slider', { name: 'Playback position' }).inputValue()) - 1) < 0.06);
 
   await menu('Window', 'Project');
   await button('Delete clip.mp4 from project').click();
   await button('Delete').click();
   await page.getByText('Media is in use', { exact: true }).waitFor();
   await button('OK').click();
-  await menu('File', 'Export video');
   const exportDialog = page.getByRole('dialog', { name: 'Export settings' });
+  const renderer = /\/(?:assets\/renderVideo-[^/]+\.js|utils\/renderVideo\.ts)(?:\?.*)?$/;
+  const failRenderer = route => route.abort();
+  await page.route(renderer, failRenderer);
+  await menu('File', 'Export video');
+  await button('Export Video', exportDialog).click();
+  await exportDialog.getByRole('alert').getByText(/video exporter could not load.*reload Motion Labs/).waitFor();
+  await page.unroute(renderer, failRenderer);
+  await page.reload();
+  await clips.nth(3).waitFor();
+  await menu('File', 'Export video');
   await exportDialog.getByLabel('Filename').fill('editor-workflow');
   await exportDialog.getByRole('button', { name: /^HD 720p/ }).click();
   const exported = page.waitForEvent('download', { timeout: 30000 });
@@ -312,6 +349,12 @@ try {
   assert.ok(metadata.streams.some(stream => stream.codec_type === 'audio'));
   assert.ok(Math.abs(Number(metadata.format.duration) - 5) < 0.12);
   await exportDialog.waitFor({ state: 'hidden' });
+  await seek(1);
+  await menu('Sequence', 'Mark sequence in');
+  await seek(3);
+  await menu('Sequence', 'Mark sequence out');
+  const marks = (await saved()).sequenceMarks;
+  assert.ok(Math.abs(marks.in - 1) < 0.05 && Math.abs(marks.out - 3) < 0.05);
   const backup = page.waitForEvent('download');
   await menu('File', 'Save project');
   const file = path.join(dir, (await backup).suggestedFilename());
@@ -325,6 +368,7 @@ try {
   await newProject.waitFor({ state: 'hidden' });
   assert.equal((await saved()).elements.length, 0);
   assert.equal(await page.locator('[data-media-asset]').count(), 0);
+  assert.deepEqual((await saved()).sequenceMarks ?? {}, {});
   await menu('File', 'Open project');
   const history = page.getByRole('dialog', { name: 'Open project' });
   await button('Open Untitled project', history).click();
@@ -334,6 +378,8 @@ try {
   await clips.nth(3).waitFor();
   assert.equal(await program.getByLabel('Sequence aspect ratio').inputValue(), '9:16');
   assert.equal((await saved()).markers.length, 1);
+  assert.deepEqual((await saved()).sequenceMarks, marks);
+  assert.ok(await button('Lift marked range', programDock).isEnabled());
   await program.locator('video').waitFor();
   assert.ok((await program.locator('video').getAttribute('src')).startsWith('blob:'));
 
@@ -360,6 +406,7 @@ try {
   assert.equal(await page.locator('[data-media-asset]').count(), 2);
   assert.equal(project.elements.length, 4);
   assert.equal(project.markers.length, 1);
+  assert.deepEqual(project.sequenceMarks, marks);
   assert.ok(project.elements.every(clip => clip.assetId));
 
   const legacy = {

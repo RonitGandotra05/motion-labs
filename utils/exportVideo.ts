@@ -120,4 +120,9 @@ export const checkVideoExport = async (mimeType: string, width: number, height: 
   }
 };
 
-export const exportProjectVideo = async (request: ExportRenderRequest) => (await import('./renderVideo')).exportProjectVideo(request);
+export const exportProjectVideo = async (request: ExportRenderRequest) => {
+  const renderer = await import('./renderVideo').catch(error => {
+    throw new Error('The video exporter could not load. Once your project is saved, reload Motion Labs and try again.', { cause: error });
+  });
+  return renderer.exportProjectVideo(request);
+};

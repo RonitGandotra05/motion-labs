@@ -98,6 +98,9 @@ export async function prepareMediaImport(file: File, onProgress?: (phase: string
       });
       return { type: actual, blob: wav, convertedTo: 'WAV' };
     }
+    if (!native && !audio && !video) {
+      throw new Error('This file could not be read. Check that it plays in another app, then try a fresh copy or convert it to a supported format.');
+    }
     if ((actual === ElementType.VIDEO && (!videoDecodes || audio && !audioDecodes)) ||
         (actual === ElementType.AUDIO && !audioDecodes)) {
       throw new Error(actual === ElementType.VIDEO

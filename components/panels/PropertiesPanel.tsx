@@ -97,6 +97,7 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ element, onUpdate, on
     };
 
     const isMedia = element.type === ElementType.VIDEO || element.type === ElementType.AUDIO;
+    const fitMode = element.props.mediaFitMode ?? 'fit';
 
     return (
         <div className="bg-pp-darkest border-l border-black/50 flex flex-col h-full overflow-y-auto custom-scrollbar transition-colors font-pp-ui select-none" style={{ width: panelWidth ? `${panelWidth}px` : '100%' }}>
@@ -446,27 +447,31 @@ const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ element, onUpdate, on
                                 <div className="grid grid-cols-2 gap-2">
                                     <button
                                         onClick={() => applyMediaFitMode('fit')}
-                                        className={`py-1.5 rounded border text-xs transition ${element.props.mediaFitMode !== 'fill' && element.props.mediaFitMode !== 'stretch' ? 'bg-green-100 dark:bg-green-900/50 text-green-700 dark:text-green-300 border-green-200 dark:border-green-900' : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-gray-200 dark:border-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700'}`}
+                                        aria-pressed={fitMode === 'fit'}
+                                        className={`py-1.5 rounded border text-xs transition ${fitMode === 'fit' ? 'bg-green-100 dark:bg-green-900/50 text-green-700 dark:text-green-300 border-green-200 dark:border-green-900' : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-gray-200 dark:border-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700'}`}
                                     >
                                         Fit
                                     </button>
                                     <button
                                         onClick={() => applyMediaFitMode('fill')}
+                                        aria-pressed={fitMode === 'fill'}
                                         className={`py-1.5 rounded border text-xs transition ${element.props.mediaFitMode === 'fill' ? 'bg-pp-light text-pp-text-bright border-pp-border-light' : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-gray-200 dark:border-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700'}`}
                                     >
                                         Fill
                                     </button>
                                     <button
                                         onClick={() => applyMediaFitMode('stretch')}
+                                        aria-pressed={fitMode === 'stretch'}
                                         className={`py-1.5 rounded border text-xs transition ${element.props.mediaFitMode === 'stretch' ? 'bg-orange-100 dark:bg-orange-900/50 text-orange-700 dark:text-orange-300 border-orange-200 dark:border-orange-900' : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-gray-200 dark:border-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700'}`}
                                     >
                                         Stretch
                                     </button>
                                     <button
                                         onClick={() => applyMediaFitMode('set-to-frame')}
+                                        aria-pressed={fitMode === 'set-to-frame'}
                                         className={`py-1.5 rounded border text-xs transition ${element.props.mediaFitMode === 'set-to-frame' ? 'bg-pp-light text-pp-text-bright border-pp-border-light' : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-gray-200 dark:border-gray-700 hover:bg-gray-200 dark:hover:bg-gray-700'}`}
                                     >
-                                        Set to Frame
+                                        Fit and reset zoom
                                     </button>
                                 </div>
                             </div>

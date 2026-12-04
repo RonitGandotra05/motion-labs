@@ -16,7 +16,7 @@ import PanelDialog from './components/ui/PanelDialog';
 import { selectedClips, cloneClips, pasteClips, deleteClips, canRippleDelete, splitClips, splittableClips, emptySequenceRanges, editSequenceRange, type EditRange } from './utils/editing';
 import ToolsPanel from './components/ui/ToolsPanel';
 import type { ToolMode } from './components/ui/ToolsPanel';
-import { ProjectState, Track, EditorElement, ElementType, ElementProps, Marker } from './types';
+import { ProjectState, Track, EditorElement, ElementType, ElementProps, Marker, type SequenceMarks } from './types';
 import { DEFAULT_TRACKS, INITIAL_DURATION, PIXELS_PER_SECOND_DEFAULT, TIMELINE_TRACK_HEADER_WIDTH } from './constants';
 import { getAssetById, saveProjectState, loadProjectState, loadArchivedProject, switchProject, defaultProjectIdentity, withoutBlobUrls, type ProjectIdentity, type MediaAsset, type ProjectSnapshot } from './utils/db';
 import { saveProjectToFile, openProjectFilePicker, loadProjectFromFile } from './utils/projectFile';
@@ -124,7 +124,7 @@ function App() {
   }, [clipboardClips]);
   const [floatingPanel, setFloatingPanel] = useState<'source' | 'effects' | 'audio' | 'captions' | 'rename' | null>(null);
   const [renameValue, setRenameValue] = useState('');
-  const [sequenceMarks, setSequenceMarks] = useState<{ in?: number; out?: number }>({});
+  const [sequenceMarks, setSequenceMarks] = useState<SequenceMarks>({});
   const [sourceClip, setSourceClip] = useState<SourceClip | null>(null);
   const [activeMobileTab, setActiveMobileTab] = useState<'timeline' | 'assets' | 'properties'>('timeline');
   const [toolMode, setToolMode] = useState<ToolMode>('pointer');
@@ -320,6 +320,7 @@ function App() {
           markers: snapshot.markers ?? []
         }));
         setPreviewAspectRatio(snapshot.aspectRatio ?? '16:9');
+        setSequenceMarks(snapshot.sequenceMarks ?? {});
         setClipboardClips(clips => restoreMedia(clips, assets).filter(clip => !clip.assetId || !!clip.props.src));
       } catch (error) {
         if (!canceled) {
@@ -359,7 +360,7 @@ function App() {
     let current = true;
     setStorageStatus('saving');
     const snapshot: ProjectSnapshot = {
-      elements: project.elements, tracks: project.tracks, markers: project.markers, aspectRatio: previewAspectRatio
+      elements: project.elements, tracks: project.tracks, markers: project.markers, aspectRatio: previewAspectRatio, sequenceMarks
     };
     currentWrite.current = currentWrite.current.then(async () => {
       if (!current || switchingProject.current) return;
@@ -375,7 +376,7 @@ function App() {
       }
     });
     return () => { current = false; };
-  }, [project.elements, project.tracks, project.markers, previewAspectRatio, isRestoring, projectIdentity]);
+  }, [project.elements, project.tracks, project.markers, previewAspectRatio, sequenceMarks, isRestoring, projectIdentity]);
 
   useEffect(() => {
     const warnIfUnsaved = (event: BeforeUnloadEvent) => {
@@ -643,7 +644,7 @@ function App() {
         if (toolKey === 'a') e.shiftKey ? handleDeselectAll() : handleSelectAll();
         return;
       }
-      if (!commandKey && toolKey === 'm') {
+      if (!commandKey && (toolKey === 'm' || (e.altKey && e.shiftKey && e.code === 'KeyM'))) {
         e.preventDefault();
         if (e.shiftKey) handleNavigateMarker(e.altKey ? 'previous' : 'next');
         else handleAddMarker(project.currentTime);
@@ -686,23 +687,19 @@ function App() {
         return;
       }
 
-      // Arrow keys: Nudge position
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key) && project.selectedElementId) {
+      // Arrow keys nudge the selected visual clip outside the timeline transport shortcuts.
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key) &&
+        !e.altKey && !commandKey && effectTarget && effectTarget.type !== ElementType.AUDIO) {
         e.preventDefault();
-        const nudgeAmount = e.shiftKey ? 10 : 1; // Shift for bigger nudge
-        setProject(prev => ({
-          ...prev,
-          elements: prev.elements.map(el => {
-            if (el.id !== prev.selectedElementId || prev.tracks.find(track => track.id === el.trackId)?.isLocked) return el;
-            switch (e.key) {
-              case 'ArrowUp': return { ...el, y: Math.max(0, el.y - nudgeAmount) };
-              case 'ArrowDown': return { ...el, y: Math.min(100, el.y + nudgeAmount) };
-              case 'ArrowLeft': return { ...el, x: Math.max(0, el.x - nudgeAmount) };
-              case 'ArrowRight': return { ...el, x: Math.min(100, el.x + nudgeAmount) };
-              default: return el;
-            }
-          })
-        }));
+        const amount = e.shiftKey ? 10 : 1;
+        const horizontal = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
+        const axis = horizontal ? 'x' : 'y';
+        const movement = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -amount : amount;
+        const position = Math.max(0, Math.min(100, effectTarget[axis] + movement));
+        if (position !== effectTarget[axis]) {
+          saveToHistory();
+          handleUpdateElement(effectTarget.id, { [axis]: position });
+        }
         return;
       }
 
@@ -1549,7 +1546,7 @@ function App() {
 
   const activeSnapshot = (): ProjectSnapshot => ({
     elements: latestProject.current.elements, tracks: latestProject.current.tracks,
-    markers: latestProject.current.markers, aspectRatio: previewAspectRatio
+    markers: latestProject.current.markers, aspectRatio: previewAspectRatio, sequenceMarks
   });
 
   const handleSaveProject = async () => {
@@ -1585,7 +1582,7 @@ function App() {
       setToolMode('pointer');
       setPreviewAspectRatio(next.aspectRatio ?? '16:9');
       setSourceClip(null);
-      setSequenceMarks({});
+      setSequenceMarks(next.sequenceMarks ?? {});
       setFloatingPanel(null);
       setStorageStatus('saved');
       setStorageError('');
@@ -1617,8 +1614,8 @@ function App() {
       await saveProjectToFile(activeSnapshot(), projectIdentity.name, id);
     } else {
       const archive = await loadArchivedProject(id);
-      const { elements, tracks, markers, aspectRatio } = archive;
-      await saveProjectToFile({ elements, tracks, markers, aspectRatio }, archive.name, id);
+      const { elements, tracks, markers, aspectRatio, sequenceMarks } = archive;
+      await saveProjectToFile({ elements, tracks, markers, aspectRatio, sequenceMarks }, archive.name, id);
     }
   };
 
