@@ -1531,7 +1531,7 @@ function App() {
       if (isAudioExport) {
         await exportProjectAudio({
           elements: project.elements, tracks: project.tracks, duration, signal: controller.signal,
-          options: { filename: options.filename, formatId: options.audioFormatId || 'wav', mimeType: options.mimeType || 'audio/wav', sampleRate: options.sampleRate || 48000, channels: options.channels || 2, bitrateKbps: options.bitrateKbps || 256 },
+          options: { filename: options.filename, formatId: options.audioFormatId || 'wav', mimeType: options.mimeType || 'audio/wav', sampleRate: options.sampleRate || 48000, channels: options.channels || 2, bitrateKbps: options.bitrateKbps || 256, matchBitrate: options.matchAudioBitrate },
           onProgress: setExportProgress
         });
       } else {

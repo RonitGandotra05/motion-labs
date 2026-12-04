@@ -87,6 +87,18 @@ try {
   assert.ok(streams.some(stream => stream.codec_name === 'aac' && stream.channels === 2));
   await exportDialog.waitFor({ state:'hidden' });
 
+  await menu('File', 'Export audio');
+  await exportDialog.getByRole('button', { name: /^MP3 Audio/ }).click();
+  const mp3Download = page.waitForEvent('download', { timeout: 45000 });
+  mp3Download.catch(() => {});
+  await button('Export Audio', exportDialog).click();
+  const mp3File = path.join(directory, 'webkit-export.mp3');
+  await (await mp3Download).saveAs(mp3File);
+  const [mp3] = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', mp3File])).streams;
+  assert.equal(mp3.codec_name, 'mp3');
+  assert.equal(mp3.channels, 2);
+  assert.ok(Math.abs(Number(mp3.duration) - 12) < 0.12);
+
   await menu('Edit', 'Select all');
   await menu('Clip', 'Delete');
   await page.getByRole('status', { name: 'Project autosave' }).getByText('Project saved locally').waitFor();
@@ -95,7 +107,7 @@ try {
   await page.locator('[data-media-asset]').waitFor({ state: 'detached' });
   assert.deepEqual(await dbCounts(), [0, 0]);
   assert.deepEqual(errors, []);
-  console.log(`WebKit passed media import, linked playback, refresh, backup, verified MP4 export, and deletion. IndexedDB chunks used: ${chunks}.`);
+  console.log(`WebKit passed media import, linked playback, refresh, backup, verified MP4 and MP3 exports, and deletion. IndexedDB chunks used: ${chunks}.`);
 } finally {
   await browser.close();
   await server.close();

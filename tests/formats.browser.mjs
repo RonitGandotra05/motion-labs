@@ -198,7 +198,8 @@ try {
 
     await button('Export').click();
     await dialog.getByLabel('Export preset').selectOption('youtube');
-    await dialog.getByText(/Output: 3840x3840 at 24 FPS · 45 Mbps target/).waitFor();
+    await dialog.getByText(/Output: 1280x1280 at 24 FPS · 5 Mbps target/).waitFor();
+    assert.equal(await dialog.getByLabel('Video format').inputValue(), 'video/mp4');
     await dialog.getByLabel('Export preset').selectOption('instagram');
     await dialog.getByText(/Output: 1080x1920 at 30 FPS/).waitFor();
     await dialog.getByText(/sequence fits inside the 9:16 frame with black bars/).waitFor();
@@ -214,6 +215,7 @@ try {
     await program.getByLabel('Sequence aspect ratio').selectOption('16:9');
     await button('Export').click();
     await dialog.getByLabel('Export preset').selectOption('youtube');
+    await dialog.getByRole('button', { name: /^4K UHD/ }).click();
     await dialog.getByLabel('Frame rate').selectOption('60');
     await dialog.getByText(/Output: 3840x2160 at 60 FPS · 68 Mbps target/).waitFor();
     const youtube = page.waitForEvent('download',{timeout:45000});
@@ -224,6 +226,58 @@ try {
     assert.ok(youtubeStreams.some(stream => stream.codec_name === 'h264' && stream.width === 3840 &&
       stream.height === 2160 && stream.avg_frame_rate === '60/1' && Number(stream.nb_read_frames) >= 120), JSON.stringify(youtubeStreams));
     assert.ok(youtubeStreams.some(stream => stream.codec_name === 'aac' && stream.sample_rate === '48000'));
+
+    const noNativeAAC = await browser.newPage({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
+    await noNativeAAC.addInitScript(() => {
+      const original = AudioEncoder.isConfigSupported.bind(AudioEncoder);
+      AudioEncoder.isConfigSupported = config => config.codec.startsWith('mp4a')
+        ? Promise.resolve({ supported: false, config }) : original(config);
+    });
+    await noNativeAAC.goto(origin);
+    await noNativeAAC.locator('#media-import').setInputFiles(file('pcm.wav'));
+    await button('Add pcm.wav to timeline', noNativeAAC).click();
+    await button('Export', noNativeAAC).click();
+    const conversion = noNativeAAC.getByRole('dialog', { name: 'Export settings' });
+    await conversion.getByRole('button', { name: /^MP3 Audio/ }).click();
+    await button('128 kbps', conversion).click();
+    await button('Mono', conversion).click();
+    await button('44.1 kHz', conversion).click();
+    const mp3 = noNativeAAC.waitForEvent('download', { timeout: 45000 });
+    mp3.catch(() => {});
+    await button('Export Audio', conversion).click();
+    const mp3File = file('converted.mp3');
+    await (await mp3).saveAs(mp3File);
+    const [mp3Stream] = JSON.parse(execFileSync('ffprobe', ['-v','error','-show_streams','-of','json',mp3File])).streams;
+    assert.equal(mp3Stream.codec_name, 'mp3');
+    assert.equal(mp3Stream.channels, 1);
+    assert.equal(mp3Stream.sample_rate, '44100');
+
+    await button('Export', noNativeAAC).click();
+    await button('Video', conversion).click();
+    await conversion.getByLabel('Export preset').selectOption('youtube');
+    await conversion.getByText(/YouTube accepts WebM/).waitFor();
+    assert.equal(await conversion.getByLabel('Video format').inputValue(), 'video/webm;codecs=vp9,opus');
+    const autoWebm = noNativeAAC.waitForEvent('download', { timeout: 45000 });
+    autoWebm.catch(() => {});
+    await button('Export Video', conversion).click();
+    const autoFile = file('youtube-auto.webm');
+    await (await autoWebm).saveAs(autoFile);
+    const autoStreams = JSON.parse(execFileSync('ffprobe', ['-v','error','-show_streams','-of','json',autoFile])).streams;
+    assert.ok(autoStreams.some(stream => stream.codec_name === 'vp9' && stream.width === 1280));
+    assert.ok(autoStreams.some(stream => stream.codec_name === 'opus' && stream.sample_rate === '48000' && stream.channels === 2));
+
+    await button('Export', noNativeAAC).click();
+    await button('Video', conversion).click();
+    await conversion.getByLabel('Video format').selectOption('video/mp4');
+    const softwareMp4 = noNativeAAC.waitForEvent('download', { timeout: 45000 });
+    softwareMp4.catch(() => {});
+    await button('Export Video', conversion).click();
+    const softwareFile = file('software-aac.mp4');
+    await (await softwareMp4).saveAs(softwareFile);
+    const softwareStreams = JSON.parse(execFileSync('ffprobe', ['-v','error','-show_streams','-of','json',softwareFile])).streams;
+    assert.ok(softwareStreams.some(stream => stream.codec_name === 'h264' && stream.width === 1280));
+    assert.ok(softwareStreams.some(stream => stream.codec_name === 'aac' && stream.sample_rate === '48000' && stream.channels === 2));
+    await noNativeAAC.close();
 
     const compact = await browser.newPage({ viewport: { width: 390, height: 700 }, acceptDownloads: true });
     await compact.addInitScript(() => {
@@ -252,7 +306,7 @@ try {
     await compact.close();
   }
   assert.deepEqual(errors,[]);
-  console.log(`${engine.name()} passed mixed batch import, preview, crop/zoom, stereo waveform magnification, reload${engine === chromium ? ', square, Instagram Reels, and 4K 60 FPS YouTube MP4 exports, and focused MP4 error with WebM recovery at mobile width' : ''}.`);
+  console.log(`${engine.name()} passed mixed batch import, preview, crop/zoom, stereo waveform magnification, reload${engine === chromium ? ', square, Instagram Reels, 4K 60 FPS YouTube MP4, automatic YouTube WebM, software AAC in MP4, MP3, and focused MP4 error with WebM recovery at mobile width' : ''}.`);
 } finally {
   await browser.close();
   await server.close();

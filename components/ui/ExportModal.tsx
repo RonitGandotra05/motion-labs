@@ -1,8 +1,9 @@
 import React, { useEffect, useState, useMemo, useRef } from 'react';
 import useDialog from './useDialog';
 import ExportPreview from '../preview/ExportPreview';
-import { exportStep } from '../../utils/exportStep';
 import { audibleSource } from '../../utils/mediaTiming';
+import { audioExportCodecs } from '../../utils/audioExportPlan';
+import { isStillClip, youtubeResolution } from '../../utils/videoExportPlan';
 import { dominantFrameRate, effectiveFrameRate, qualityBitrate, readVideoFrameRate, supportedFrameRates, type ExportProfile } from '../../utils/exportQuality';
 import { DownloadIcon, MusicIcon, VideoIcon } from './Icons';
 import {
@@ -88,6 +89,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
     const [frameRate, setFrameRate] = useState<number | 'auto'>('auto');
     const [presetId, setPresetId] = useState<ExportPreset['id']>('full-hd');
     const [formatMimeType, setFormatMimeType] = useState(formats[0]?.mimeType || 'video/webm');
+    const [automaticFormat, setAutomaticFormat] = useState(false);
     const selectedPreset = presets.find((preset) => preset.id === presetId) || presets[0];
     const outputAspect = profile === 'instagram' ? '9:16' : aspectRatio;
     const dimensions = getExportDimensions(outputAspect, selectedPreset?.id ?? 'uhd-4k');
@@ -115,7 +117,10 @@ const ExportModal: React.FC<ExportModalProps> = ({
     const matchedFps = Math.max(1, Math.min(60, dominant || 30));
     const fps = frameRate === 'auto' ? (profile === 'instagram' ? 30 : matchedFps) : frameRate;
     const videoBitrate = selectedPreset ? qualityBitrate(profile, selectedPreset, fps) : 45;
-    const embeddedAudioBitrate = profile === 'instagram' ? 128_000 : 256_000;
+    const embeddedAudioBitrate = profile === 'instagram' ? 128_000 : profile === 'youtube' ? 384_000 : 256_000;
+    const holdStills = profile === 'youtube' && frameRate === 'auto' && duration >= 60 && elements.every(clip =>
+        clip.type === ElementType.AUDIO || (!includeCaptions && clip.props.isCaption) ||
+        tracks.find(track => track.id === clip.trackId)?.isVisible === false || isStillClip(clip));
     const sourceRates = [...new Set(videoClips.map(clip => effectiveFrameRate(clip, rates)).filter(Boolean))].sort((a, b) => a - b);
     const repeats = sourceRates.some(rate => rate < fps - 0.02);
     const drops = sourceRates.some(rate => rate > fps + 0.02);
@@ -129,44 +134,62 @@ const ExportModal: React.FC<ExportModalProps> = ({
     });
     const selectProfile = (next: ExportProfile) => {
         setProfile(next);
-        setPresetId(next === 'youtube' ? 'uhd-4k' : 'full-hd');
+        setPresetId(next === 'youtube' ? youtubeResolution(videoClips) : 'full-hd');
         setFrameRate('auto');
         setFormatMimeType(formats[0]?.mimeType ?? 'video/mp4');
+        setAutomaticFormat(next === 'youtube');
     };
 
     // Audio options
     const [audioFormatId, setAudioFormatId] = useState<ExportAudioFormatOption['id']>('wav');
     const [sampleRate, setSampleRate] = useState<44100 | 48000>(48000);
     const [channels, setChannels] = useState<1 | 2>(2);
-    const [audioBitrateKbps, setAudioBitrateKbps] = useState<number>(256);
+    const [audioBitrate, setAudioBitrate] = useState<number | 'source'>('source');
+    const audioBitrateKbps = audioBitrate === 'source' ? 256 : audioBitrate;
 
     const selectedAudioFormat = availableAudioFormats.find(f => f.id === audioFormatId) || availableAudioFormats[0];
 
     const capabilityKey = exportMediaType === 'video'
-        ? `${formatMimeType}:${dimensions.width}x${dimensions.height}:${fps}:${videoBitrate}:${includesAudio ? embeddedAudioBitrate : 0}`
-        : `${audioFormatId}:${sampleRate}:${channels}`;
+        ? `${automaticFormat ? 'auto' : formatMimeType}:${dimensions.width}x${dimensions.height}:${fps}:${videoBitrate}:${includesAudio ? embeddedAudioBitrate : 0}`
+        : `${audioFormatId}:${sampleRate}:${channels}:${audioBitrateKbps}`;
     const [capability, setCapability] = useState<{ key: string; error?: string }>();
     useEffect(() => {
         if (!isOpen || isExporting || isEmptyTimeline || exportMediaType === 'video' && !formats.length) return;
         let current = true;
+        const controller = new AbortController();
         const check = async () => {
             if (exportMediaType === 'audio') {
-                const { canEncodeAudio } = await import('mediabunny');
-                const codec = audioFormatId === 'm4a' ? 'aac' : audioFormatId === 'webm' ? 'opus' : 'pcm-s16';
-                if (!await exportStep(canEncodeAudio(codec, { sampleRate, numberOfChannels: channels }), undefined, 10_000)) {
+                const { isAudioEncoderAvailable } = await import('../../utils/audioEncoders');
+                if (!await isAudioEncoderAvailable(audioExportCodecs[audioFormatId], { sampleRate, numberOfChannels: channels, bitrate: audioBitrateKbps * 1000 }, controller.signal)) {
                     return 'This audio format and sample rate are unavailable. Choose WAV or a different sample rate.';
                 }
                 return;
             }
-            return checkVideoExport(formatMimeType, dimensions.width, dimensions.height, fps, videoBitrate * 1_000_000,
-                includesAudio ? embeddedAudioBitrate : undefined);
+            const checkFormat = (mime: string, nativeAudioOnly = false) => checkVideoExport(mime, dimensions.width, dimensions.height, fps,
+                videoBitrate * 1_000_000, includesAudio ? embeddedAudioBitrate : undefined, controller.signal, nativeAudioOnly);
+            if (automaticFormat) {
+                const results = await Promise.all(formats.map(format => checkFormat(format.mimeType, true).catch(() => 'unavailable')));
+                const preferred = formats.find((_, index) => !results[index]);
+                if (!current) return;
+                if (preferred) {
+                    setFormatMimeType(preferred.mimeType);
+                    return;
+                }
+                const mp4 = formats.find(format => format.mimeType === 'video/mp4');
+                if (mp4 && !await checkFormat(mp4.mimeType)) {
+                    if (current) setFormatMimeType(mp4.mimeType);
+                    return;
+                }
+                return 'No YouTube format is available at these settings. Try a lower resolution or frame rate.';
+            }
+            return checkFormat(formatMimeType);
         };
         void check().then(error => {
             if (current) setCapability({ key: capabilityKey, error });
         }, () => {
             if (current) setCapability({ key: capabilityKey, error: 'The browser could not check this export format.' });
         });
-        return () => { current = false; };
+        return () => { current = false; controller.abort(); };
     }, [isOpen, isExporting, isEmptyTimeline, exportMediaType, formats.length, capabilityKey]);
 
     // Determine initial export mode when modal opens or timeline composition changes
@@ -183,12 +206,6 @@ const ExportModal: React.FC<ExportModalProps> = ({
             setExportMediaType('video');
         }
     }, [isOpen, initialExportType, isAudioOnly, isVideoOnly]);
-
-    useEffect(() => {
-        if (formats.length > 0) {
-            setFormatMimeType(formats[0].mimeType);
-        }
-    }, [formats]);
 
     const [renderFailure, setRenderFailure] = useState<{ key: string; message: string }>();
     useEffect(() => { if (!isOpen) setRenderFailure(undefined); }, [isOpen]);
@@ -220,6 +237,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
                 mimeType: selectedAudioFormat?.mimeType || 'audio/wav',
                 sampleRate,
                 channels,
+                matchAudioBitrate: audioBitrate === 'source',
                 bitrateKbps: audioBitrateKbps
             });
         } else {
@@ -227,6 +245,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
                 filename,
                 mediaType: 'video',
                 includeCaptions,
+                holdStills,
                 copySource: copySource && frameRate === 'auto' && profile === 'quality',
                 fps,
                 presetId,
@@ -271,7 +290,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
                 </div>
 
                 {/* Media Type Switcher: Video vs Audio */}
-                {hasVisualElements && hasAudioElements && (
+                {hasAudioElements && (hasVisualElements || formats.length > 0) && (
                     <div className="mb-4 bg-gray-100 dark:bg-gray-800 p-1 rounded-lg flex gap-1">
                         <button
                             type="button"
@@ -339,7 +358,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
                                 <select id="export-profile" className="pp-input w-full rounded border px-3 py-2 text-sm"
                                     value={profile} onChange={event => selectProfile(event.target.value as ExportProfile)}>
                                     <option value="quality">Balanced (1080p)</option>
-                                    <option value="youtube">YouTube (4K SDR)</option>
+                                    <option value="youtube">YouTube</option>
                                     <option value="instagram">Instagram Reels (vertical 1080p)</option>
                                 </select>
                             </div>
@@ -387,7 +406,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
                                     <select
                                         aria-label="Video format"
                                         value={formatMimeType}
-                                        onChange={(e) => setFormatMimeType(e.target.value)}
+                                        onChange={(e) => { setAutomaticFormat(false); setFormatMimeType(e.target.value); }}
                                         className="w-full rounded border border-gray-300 bg-gray-50 px-3 py-2 text-sm text-gray-900 focus:outline-none focus:border-pp-border-light dark:bg-gray-800 dark:border-gray-700 dark:text-white"
                                     >
                                         {formats.map((format) => (
@@ -414,7 +433,8 @@ const ExportModal: React.FC<ExportModalProps> = ({
                             )}
                             <div className="p-3 bg-pp-light rounded text-xs text-pp-text-bright">
                                 <p>Duration: {Math.round(duration * 10) / 10} seconds</p>
-                                <p className="mt-1">Output: {dimensions.width}x{dimensions.height} at {fps} FPS · {videoBitrate} Mbps target</p>
+                                <p className="mt-1">Output: {dimensions.width}x{dimensions.height}{holdStills ? ' · Optimized for still images' : ` at ${fps} FPS`} · {videoBitrate} Mbps target</p>
+                                {holdStills && <p>Still frames are held between changes. Select a frame rate to encode every frame.</p>}
                                 {includesAudio && <p className="mt-1 opacity-75">Stereo audio · 48 kHz · {embeddedAudioBitrate / 1000} kbps target</p>}
                                 {outputAspect !== aspectRatio && <p className="mt-2">Your {aspectRatio} sequence fits inside the {outputAspect} frame with black bars. Change the sequence aspect ratio to fill the frame.</p>}
                                 {upscaled && <p className="mt-2">Some source media is smaller than the output. Upscaling preserves framing and cannot add captured detail.</p>}
@@ -423,11 +443,12 @@ const ExportModal: React.FC<ExportModalProps> = ({
                                         {sourceRates.length > 0 && <p>Footage cadence: {sourceRates.join(', ')} FPS (sampled, after speed changes).</p>}
                                         {sourceRates.length > 1 && frameRate === 'auto' && profile !== 'instagram' && <p>Match footage uses the cadence with the most timeline time.</p>}
                                         {missingRates && <p>Some footage rates could not be measured. Match footage uses detected rates or defaults to 30 FPS.</p>}
-                                        {!videoClips.length && frameRate === 'auto' && <p>No moving video on the timeline. Using 30 FPS.</p>}
+                                        {!videoClips.length && frameRate === 'auto' && !holdStills && <p>No moving video on the timeline. Using 30 FPS.</p>}
                                         {(repeats || drops) && <p>The export {repeats && drops ? 'repeats or skips' : repeats ? 'repeats' : 'skips'} source frames to reach {fps} FPS. It does not synthesize motion.</p>}
                                     </div>
                                 )}
-                                {profile !== 'quality' && formatMimeType !== 'video/mp4' && <p className="mt-2">For this platform preset, choose MP4 (H.264 + AAC) for the recommended upload format.</p>}
+                                {profile === 'youtube' && automaticFormat && formatMimeType !== 'video/mp4' && <p className="mt-2">YouTube accepts WebM. This device can encode it directly at these settings.</p>}
+                                {profile === 'instagram' && formatMimeType !== 'video/mp4' && <p className="mt-2">Instagram recommends MP4 (H.264 + AAC).</p>}
                             </div>
                         </>
                     )}
@@ -504,22 +525,24 @@ const ExportModal: React.FC<ExportModalProps> = ({
                             {audioFormatId !== 'wav' && (
                                 <div className="space-y-1">
                                     <label className="text-xs font-semibold text-gray-500 uppercase">Bitrate</label>
-                                    <div className="grid grid-cols-3 gap-2">
-                                        {[192, 256, 320].map((rate) => (
+                                    <div className="grid grid-cols-5 gap-2">
+                                        {(['source', 128, 192, 256, 320] as const).map((rate) => (
                                             <button
                                                 key={rate}
                                                 type="button"
-                                                onClick={() => setAudioBitrateKbps(rate)}
+                                                aria-pressed={audioBitrate === rate}
+                                                onClick={() => setAudioBitrate(rate)}
                                                 className={`py-1.5 rounded border text-xs font-medium transition ${
-                                                    audioBitrateKbps === rate
+                                                    audioBitrate === rate
                                                         ? 'bg-pp-accent border-pp-border-light text-[var(--pp-on-accent)]'
                                                         : 'bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
                                                 }`}
                                             >
-                                                {rate} kbps
+                                                {rate === 'source' ? 'Match source' : `${rate} kbps`}
                                             </button>
                                         ))}
                                     </div>
+                                    {audioBitrate === 'source' && <p className="text-xs text-pp-text-dim">Copies compatible audio when possible. Re-encoding targets 256 kbps.</p>}
                                 </div>
                             )}
 
@@ -544,7 +567,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
                 {errorText && <div ref={errorPanel} role="alert" tabIndex={-1} className="export-error">
                     <p>{errorText}</p>
                     {exportMediaType === 'video' && formatMimeType === 'video/mp4' && formats.some(format => format.extension === 'webm') &&
-                        <button type="button" className="pp-btn" onClick={() => setFormatMimeType(formats.find(format => format.extension === 'webm')!.mimeType)}>Try WebM</button>}
+                        <button type="button" className="pp-btn" onClick={() => { setAutomaticFormat(false); setFormatMimeType(formats.find(format => format.extension === 'webm')!.mimeType); }}>Try WebM</button>}
                     {!formats.length && hasAudioElements && exportMediaType === 'video' &&
                         <button type="button" className="pp-btn" onClick={() => setExportMediaType('audio')}>Export audio instead</button>}
                 </div>}

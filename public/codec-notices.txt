@@ -1,0 +1,11 @@
+Motion Labs uses the Mediabunny MP3 and AAC encoder extensions.
+
+Mediabunny MP3 encoder 1.26.0, MPL-2.0. Includes the LAME MP3 Encoder, LGPL.
+Extension source and build instructions:
+https://github.com/Vanilagy/mediabunny/tree/5c45fd1f63be9ea541d513db2c309bb1ce03e24c/packages/mp3-encoder
+LAME source and license: https://lame.sourceforge.io/
+
+Mediabunny AAC encoder 1.35.1, MPL-2.0. Includes an LGPL build of FFmpeg's AAC encoder.
+Extension source and build instructions:
+https://github.com/Vanilagy/mediabunny/tree/c4398fb88c50d61562595c8283aec42a03338c1e/packages/aac-encoder
+FFmpeg source and license: https://ffmpeg.org/download.html#releases

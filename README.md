@@ -100,7 +100,9 @@ npm run preview     # Preview the production build
 
 Browser suites require FFmpeg and FFprobe on PATH and the corresponding Playwright browsers. Set `TEST_LONG_EXPORT=1` for a full 13-minute 720p encode.
 
-Video export starts with the 1080p Balanced preset and matches sampled footage cadence. Play or scrub the export preview, and select **Output** to see the selected framing. The YouTube preset uses SDR MP4 with a resolution- and frame-rate-specific bitrate. Instagram Reels starts at 1080 × 1920 at 30 FPS and offers 1440 × 2560. Export details include frame sampling, upscaling, and padding. When an unchanged clip and the selected output are compatible, **Copy source streams if compatible** can bypass re-encoding. If MP4 is unavailable, choose WebM in the error panel.
+Video export starts with the 1080p Balanced preset and matches sampled footage cadence. Play or scrub the export preview, and select **Output** to see the selected framing. YouTube chooses a resolution based on the footage and checks for H.264/AAC MP4 first, followed by WebM when native MP4 encoding is unavailable. For long audio-only or still-image YouTube exports, the preset holds the picture between edits. Select a frame rate to encode every frame. Instagram Reels starts at 1080 × 1920 at 30 FPS and offers 1440 × 2560. Export details include frame sampling, upscaling, and padding. **Copy source streams if compatible** can bypass video re-encoding for an unchanged clip.
+
+Audio export supports MP3, WAV, AAC/M4A, and WebM/Opus. **Match source** preserves the original bitrate for a compatible whole clip. Audio edits, format changes, and manual rates that differ from the source are rendered in bounded blocks. The app uses local software fallback for AAC when this device lacks native encoding, and MP3 export uses the LAME encoder. Codec source links are in [Third-party codecs](public/codec-notices.txt).
 
 Local projects retain their existing media files when you switch projects. Archive deletion frees that project's media. Browser storage can be cleared or evicted, so keep downloadable project backups for work you need to retain.
 

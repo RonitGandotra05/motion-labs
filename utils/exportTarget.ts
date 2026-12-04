@@ -4,6 +4,12 @@ const TEMP_PREFIX = 'motionlabs-export-';
 const DAY = 24 * 60 * 60 * 1000;
 let swept = false;
 
+export function downloadUrl(url: string, filename: string) {
+  const anchor = document.createElement('a');
+  anchor.href = url; anchor.download = filename;
+  document.body.appendChild(anchor); anchor.click(); anchor.remove();
+}
+
 async function removeExpiredExports(directory: FileSystemDirectoryHandle) {
   if (swept) return;
   swept = true;
@@ -57,9 +63,7 @@ export const createExportTarget = async (filename: string, mimeType: string) => 
     readBlob,
     async download() {
       const url = URL.createObjectURL(await readBlob());
-      const anchor = document.createElement('a');
-      anchor.href = url; anchor.download = filename;
-      document.body.appendChild(anchor); anchor.click(); anchor.remove();
+      downloadUrl(url, filename);
       // Keep the OPFS file alive until the browser has consumed the download URL.
       window.setTimeout(() => {
         URL.revokeObjectURL(url);

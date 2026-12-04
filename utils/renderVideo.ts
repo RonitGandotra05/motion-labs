@@ -10,6 +10,7 @@ import { renderTimelineAudio } from './timelineAudio';
 import { createExportTarget } from './exportTarget';
 import { exportStep } from './exportStep';
 import { copyUnchangedVideo } from './copyVideo';
+import { isStillClip, videoFrameTimes } from './videoExportPlan';
 type VisualResource = HTMLImageElement | HTMLCanvasElement | OffscreenCanvas;
 
 const waitForEvent = <T extends Event>(target: EventTarget, eventName: string) =>
@@ -325,33 +326,30 @@ export const exportProjectVideo = async ({ elements, tracks = [], duration, aspe
   const output = new Output({ target: file.target, format: mp4 ? new Mp4OutputFormat({ fastStart: 'fragmented' }) : new WebMOutputFormat() });
   const video = new CanvasSource(canvas, { codec, bitrate, ...getVideoEncoderProfile(options.mimeType ?? 'video/webm', width, height, fps, bitrate) });
   const audio = audioBitrate ? new AudioBufferSource({ codec: audioCodec, bitrate: audioBitrate }) : null;
-  output.addVideoTrack(video, { frameRate: fps });
-  if (audio) output.addAudioTrack(audio);
   const resources = new Map<string, VisualResource>();
   const decoders = new Map<string, { input: Input; iterator: AsyncGenerator<WrappedCanvas | null> }>();
   const audioIterator = audio ? renderTimelineAudio(elements, tracks, duration, 48000, 2, 2) : null;
   const visuals = elements.filter(el => (options.includeCaptions !== false || !el.props.isCaption) && el.type !== ElementType.AUDIO && tracks.find(track => track.id === el.trackId)?.isVisible !== false).sort(renderOrder);
+  const holdStills = !!options.holdStills && visuals.every(isStillClip);
+  output.addVideoTrack(video, holdStills ? {} : { frameRate: fps });
+  if (audio) output.addAudioTrack(audio);
   let audioEnd = 0;
   let lastPicture = '';
-  const still = (clip: EditorElement) => (clip.type !== ElementType.VIDEO || !!clip.props.isFreezeFrame) &&
-    (!clip.transitionIn || clip.transitionIn.type === 'none') && (!clip.transitionOut || clip.transitionOut.type === 'none') &&
-    (!clip.props.textAnimation || clip.props.textAnimation === 'none');
   let lastProgress = 0;
   try {
     signal?.throwIfAborted();
     await exportStep(document.fonts.ready, signal);
     await exportStep(output.start(), signal);
     const frames = Math.ceil(duration * fps - 1e-7);
-    for (let frame = 0; frame < frames; frame++) {
+    for (const { time, duration: frameDuration } of videoFrameTimes(duration, fps, visuals, holdStills)) {
       signal?.throwIfAborted();
-      const time = frame / fps;
       // Interleave audio and video to keep the muxer's queues bounded.
       if (audio && time >= audioEnd - 1e-7) {
         const next = await exportStep(audioIterator!.next(), signal);
         if (next.value) { await exportStep(audio.add(next.value), signal); audioEnd += next.value.duration; }
       }
       const active = visuals.filter(clip => time >= clip.startTime && time < clip.startTime + clip.duration);
-      const picture = active.every(still) ? 'still:' + active.map(clip => clip.id).join(',') : '';
+      const picture = active.every(isStillClip) ? 'still:' + active.map(clip => clip.id).join(',') : '';
       if (!picture || picture !== lastPicture) {
         for (const el of active) {
           if (!el.props.src || time < el.startTime || time >= el.startTime + el.duration) continue;
@@ -365,7 +363,8 @@ export const exportProjectVideo = async ({ elements, tracks = [], duration, aspe
               if (!track || !await track.canDecode()) throw new Error(`Cannot decode video for “${el.name}”.`);
               const sink = new CanvasSink(track, { poolSize: 2 });
               function* timestamps() {
-                for (let index = frame; index < frames && index / fps < el.startTime + el.duration; index++) yield sourceTimeAt(el, index / fps);
+                if (holdStills) { yield sourceTimeAt(el, time); return; }
+                for (let index = Math.round(time * fps); index < frames && index / fps < el.startTime + el.duration; index++) yield sourceTimeAt(el, index / fps);
               }
               decoder = { input, iterator: sink.canvasesAtTimestamps(timestamps()) }; decoders.set(el.id, decoder);
             } catch (error) { input.dispose(); throw error; }
@@ -381,17 +380,16 @@ export const exportProjectVideo = async ({ elements, tracks = [], duration, aspe
         }
       }
       lastPicture = picture;
-      // Keep a constant frame cadence even when the last edit ends between frames.
-      await exportStep(video.add(time, 1 / fps), signal);
+      await exportStep(video.add(time, frameDuration), signal);
       for (const el of visuals) {
-        if (time + 1 / fps >= el.startTime + el.duration) {
+        if (time + frameDuration >= el.startTime + el.duration) {
           const decoder = decoders.get(el.id);
           if (decoder) { await decoder.iterator.return(undefined); decoder.input.dispose(); decoders.delete(el.id); }
           resources.delete(el.id);
         }
       }
       if (performance.now() - lastProgress > 100) {
-        onProgress?.(Math.min(duration * 0.99, (frame + 1) / fps));
+        onProgress?.(Math.min(duration * 0.99, time + frameDuration));
         lastProgress = performance.now();
         await new Promise(resolve => setTimeout(resolve, 0));
       }

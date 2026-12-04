@@ -159,8 +159,33 @@ try {
   assert.equal(videoStream.width, 1920);
   assert.equal(metadata.streams.find(stream => stream.codec_type === 'audio').codec_name, extension === '.mp4' ? 'aac' : 'opus');
   assert.ok(Math.abs(Number(metadata.format.duration) - Math.max(...compacted.map(clip => clip.duration))) < 0.12);
+  await menu('Export audio');
+  await dialog.getByRole('button', { name: /^MP3 Audio/ }).click();
+  await btn('128 kbps', dialog).click();
+  await btn('Export Audio', dialog).click();
+  const mp3 = await findDownload('.mp3');
+  const mp3Metadata = JSON.parse(run('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', mp3]));
+  assert.equal(mp3Metadata.streams[0].codec_name, 'mp3');
+  assert.equal(mp3Metadata.streams[0].sample_rate, '48000');
+  assert.equal(mp3Metadata.streams[0].channels, 2);
+  if (extension === '.mp4') {
+    await page.context().addInitScript(() => {
+      const original = AudioEncoder.isConfigSupported.bind(AudioEncoder);
+      AudioEncoder.isConfigSupported = config => config.codec.startsWith('mp4a')
+        ? Promise.resolve({ supported: false, config }) : original(config);
+    });
+    await page.reload();
+    await page.locator('[data-clip-id]').nth(1).waitFor();
+    await menu('Export video');
+    await dialog.getByLabel('Filename').fill('codec-software');
+    await dialog.getByRole('button', { name: /^HD 720p/ }).click();
+    await btn('Export Video', dialog).click();
+    const software = await findDownload('codec-software.mp4');
+    const softwareMetadata = JSON.parse(run('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', software]));
+    assert.ok(softwareMetadata.streams.some(stream => stream.codec_name === 'aac' && stream.channels === 2));
+  }
   assert.deepEqual(errors, []);
-  console.log(`Electron ${process.platform}/${process.arch}: isolated disk storage, rename, duplicate names, timeline drag, gap deletion, Save, backup, relaunch, history deletion, preview, and ${extension === '.mp4' ? 'H.264/AAC MP4' : 'VP9/Opus WebM recovery'} export passed.`);
+  console.log(`Electron ${process.platform}/${process.arch}: isolated disk storage, rename, duplicate names, timeline drag, gap deletion, Save, backup, relaunch, history deletion, preview, MP3, and ${extension === '.mp4' ? 'H.264/AAC MP4' : 'VP9/Opus WebM recovery'} export passed.`);
 } finally {
   await app?.close();
   await rm(profile, { recursive: true, force: true });

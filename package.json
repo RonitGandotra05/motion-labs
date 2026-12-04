@@ -1,7 +1,7 @@
 {
   "name": "motion-labs",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -20,6 +20,8 @@
     "package:win": "npm run build && electron-builder --config desktop/builder.yml --win --x64 --publish never"
   },
   "dependencies": {
+    "@mediabunny/aac-encoder": "1.35.1",
+    "@mediabunny/mp3-encoder": "1.26.0",
     "mediabunny": "1.26.0",
     "react": "^19.2.4",
     "react-dom": "^19.2.4"

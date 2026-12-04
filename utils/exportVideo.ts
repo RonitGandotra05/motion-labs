@@ -1,5 +1,6 @@
 import { EditorElement, Track } from '../types';
 import { exportStep } from './exportStep';
+import type { AudioExportFormat } from './audioExportPlan';
 
 export interface ExportFormatOption {
   label: string;
@@ -23,16 +24,18 @@ export interface ExportOptions {
   copySource?: boolean;
   // Video-specific options
   fps?: number;
+  holdStills?: boolean;
   presetId?: ExportPreset['id'];
   mimeType?: string;
   bitrateMbps?: number;
   outputAspectRatio?: string;
   videoAudioBitrate?: number;
   // Audio-specific options
-  audioFormatId?: 'wav' | 'webm' | 'm4a';
+  audioFormatId?: AudioExportFormat;
   sampleRate?: 44100 | 48000;
   channels?: 1 | 2;
   bitrateKbps?: number;
+  matchAudioBitrate?: boolean;
 }
 
 export {
@@ -132,15 +135,20 @@ export function getVideoEncoderProfile(mimeType: string, width: number, height: 
   return { fullCodecString: `avc1.4200${level?.id ?? '3e'}` };
 }
 
-export const checkVideoExport = async (mimeType: string, width: number, height: number, fps: number, bitrate: number, audioBitrate?: number, signal?: AbortSignal) => {
-  const { canEncodeAudio, canEncodeVideo } = await import('mediabunny');
+export const checkVideoExport = async (mimeType: string, width: number, height: number, fps: number, bitrate: number,
+  audioBitrate?: number, signal?: AbortSignal, nativeAudioOnly = false) => {
+  const { canEncodeVideo } = await import('mediabunny');
   const mp4 = mimeType === 'video/mp4';
   const codec = mp4 ? 'avc' : mimeType.includes('vp8') ? 'vp8' : 'vp9';
   // Mediabunny passes the additional options through to the WebCodecs config.
   const config = { width, height, bitrate, framerate: fps, ...getVideoEncoderProfile(mimeType, width, height, fps, bitrate) };
   if (!await exportStep(canEncodeVideo(codec, config), signal, 10_000)) return 'This device cannot encode this resolution, frame rate and format together. Try a lower setting or change formats.';
-  if (audioBitrate && !await exportStep(canEncodeAudio(mp4 ? 'aac' : 'opus', { sampleRate: 48000, numberOfChannels: 2, bitrate: audioBitrate }), signal, 10_000)) {
-    return 'This device cannot encode audio in this format. Choose another video format.';
+  if (audioBitrate) {
+    const audio = { sampleRate: 48000, numberOfChannels: 2, bitrate: audioBitrate };
+    const available = nativeAudioOnly && mp4
+      ? typeof AudioEncoder !== 'undefined' && (await exportStep(AudioEncoder.isConfigSupported({ ...audio, codec: 'mp4a.40.2' }), signal, 10_000)).supported
+      : await (await import('./audioEncoders')).isAudioEncoderAvailable(mp4 ? 'aac' : 'opus', audio, signal);
+    if (!available) return 'This device cannot encode audio in this format. Choose another video format.';
   }
 };
 

@@ -1,7 +1,8 @@
 import { EditorElement, ElementType, Track } from '../types';
+import type { AudioExportFormat } from './audioExportPlan';
 
 export interface ExportAudioFormatOption {
-  id: 'wav' | 'webm' | 'm4a';
+  id: AudioExportFormat;
   label: string;
   mimeType: string;
   extension: string;
@@ -10,11 +11,12 @@ export interface ExportAudioFormatOption {
 
 export interface ExportAudioOptions {
   filename: string;
-  formatId: 'wav' | 'webm' | 'm4a';
+  formatId: AudioExportFormat;
   mimeType: string;
   sampleRate: 44100 | 48000;
   channels: 1 | 2;
   bitrateKbps?: number;
+  matchBitrate?: boolean;
 }
 
 export interface ExportAudioRenderRequest {
@@ -110,12 +112,13 @@ export const getSupportedAudioFormats = (): ExportAudioFormatOption[] => {
       mimeType: 'audio/wav',
       extension: 'wav',
       description: 'Studio quality, uncompressed 16-bit PCM'
-    }
+    },
+    { id: 'mp3', label: 'MP3 Audio', mimeType: 'audio/mpeg', extension: 'mp3', description: 'Compressed audio for broad playback compatibility' },
+    { id: 'm4a', label: 'AAC / M4A Audio', mimeType: 'audio/mp4', extension: 'm4a', description: 'AAC compressed audio' }
   ];
 
   if (typeof AudioEncoder !== 'undefined') {
     formats.push({ id: 'webm', label: 'WebM Audio (Opus)', mimeType: 'audio/webm', extension: 'webm', description: 'Compressed audio' });
-    formats.push({ id: 'm4a', label: 'AAC / M4A Audio', mimeType: 'audio/mp4', extension: 'm4a', description: 'AAC compressed audio' });
   }
 
   return formats;

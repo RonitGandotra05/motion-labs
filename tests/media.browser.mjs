@@ -159,9 +159,10 @@ try {
     ...graphicBase, id:'rounded-shape', name:'Shape', type:'SHAPE', x:55,
     props:{ backgroundColor:'#00ff00', borderRadius:60 }
   };
-  const graphics = await exportFile('title-and-shape', 'video', captionOptions, {
+  const graphics = await exportFile('title-and-shape', 'video', { ...captionOptions, holdStills: true }, {
     elements:[title, shape], tracks:graphicTracks, duration:1.5
   });
+  assert.equal(probe(graphics).streams[0].avg_frame_rate, '24/1');
   const graphicFrame = time => ffmpeg('-ss', String(time), '-i', graphics, '-frames:v', '1',
     '-vf', 'scale=160:90:flags=neighbor', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1');
   const earlyGraphics = graphicFrame(0.25);
@@ -189,6 +190,22 @@ try {
   assert.ok(pixel(20,40).every(value => value < 20), 'The left crop should be black');
   assert.ok(pixel(80,80).every(value => value < 20), 'The bottom crop should be black');
   assert.ok(pixel(50,40)[1] > 180 && pixel(50,40)[0] < 60, 'Zoom should bring the green band into the visible crop');
+  for (const mimeType of ['video/mp4', 'video/webm;codecs=vp9,opus']) {
+    const held = await exportFile(`held-${mimeType.includes('mp4') ? 'mp4' : 'webm'}`, 'video',
+      { ...captionOptions, mimeType, holdStills: true }, {
+        ...photoProject, duration: 3,
+        elements: [{ ...photoProject.elements[0], startTime: 0.5, duration: 1.125 }]
+      });
+    const metadata = probe(held);
+    assert.ok(Math.abs(Number(metadata.format.duration) - 3) < 0.01);
+    const { packets } = JSON.parse(execFileSync('ffprobe', ['-v','error','-select_streams','v','-show_packets','-of','json',held]));
+    assert.deepEqual(packets.map(packet => Number(packet.pts_time)).sort((a, b) => a - b), [0, 0.5, 1.5, 1.625, 2.625]);
+    const frames = ffmpeg('-i',held,'-vf','scale=160:90:flags=neighbor','-fps_mode','passthrough','-pix_fmt','rgb24','-f','rawvideo','pipe:1');
+    const frameSize = 160 * 90 * 3;
+    assert.ok(graphicPixel(frames, 50, 40).every(value => value < 20));
+    assert.ok(graphicPixel(frames.subarray(frameSize, 2 * frameSize), 50, 40)[1] > 180);
+    assert.ok(graphicPixel(frames.subarray(3 * frameSize, 4 * frameSize), 50, 40).every(value => value < 20));
+  }
   const shadowedPhoto = await exportFile('crop-with-shadow', 'video', captionOptions, {
     ...photoProject,
     elements: photoProject.elements.map(clip => ({ ...clip,
@@ -201,6 +218,33 @@ try {
   assert.ok(shadowPixel[0] > 180 && shadowPixel[1] < 60 && shadowPixel[2] > 180, 'The crop must retain its offset shadow');
   const wav = await exportFile('trim-wav','audio',{formatId:'wav',mimeType:'audio/wav',sampleRate:48000,channels:2});
   assert.equal(probe(wav).streams[0].codec_name,'pcm_s16le');
+  const directFixture = path.join(directory, 'direct-source.m4a');
+  ffmpeg('-f', 'lavfi', '-i', 'sine=frequency=500:sample_rate=48000:duration=2',
+    '-af', "volume='if(lt(t,1),0,1)':eval=frame", '-ac', '2', '-c:a', 'aac', '-y', directFixture);
+  const directClip = await page.evaluate(async data => {
+    const { probeMedia } = await import('/utils/probeMedia.ts');
+    const src = URL.createObjectURL(new Blob([Uint8Array.fromBase64(data)], { type: 'audio/mp4' }));
+    const { duration } = await probeMedia(src, 'AUDIO');
+    return { ...window.__edit.elements[1], startTime: 0, mediaOffset: 0, duration, props: { src, sourceDuration: duration } };
+  }, await readFile(directFixture, 'base64'));
+  const directWav = await exportFile('direct-wav','audio',{formatId:'wav',mimeType:'audio/wav',sampleRate:48000,channels:2},
+    { elements: [directClip], duration: directClip.duration });
+  const pcm = ffmpeg('-i',directWav,'-f','f32le','-ac','1','-ar','8000','pipe:1');
+  assert.ok(rms(pcm, 0, 0.8) < 0.001);
+  assert.ok(rms(pcm, 1.25, 1.8) > 0.03);
+  assert.ok(Math.abs(Number(probe(directWav).format.duration) - 2) < 0.03);
+  const attenuated = await exportFile('direct-gain','audio',{formatId:'wav',mimeType:'audio/wav',sampleRate:48000,channels:2}, {
+    elements: [{ ...directClip, props: { ...directClip.props, volume: 0.5 } }], duration: directClip.duration
+  });
+  const quiet = ffmpeg('-i',attenuated,'-f','f32le','-ac','1','-ar','8000','pipe:1');
+  assert.ok(Math.abs(rms(quiet, 1.25, 1.8) / rms(pcm, 1.25, 1.8) - 0.5) < 0.01);
+  const trimmedDirect = await exportFile('direct-trim','audio',{formatId:'wav',mimeType:'audio/wav',sampleRate:48000,channels:2}, {
+    elements: [{ ...directClip, mediaOffset: 0.5, duration: 1.5 }], duration: 1.5
+  });
+  const trimmedPcm = ffmpeg('-i',trimmedDirect,'-f','f32le','-ac','1','-ar','8000','pipe:1');
+  assert.ok(rms(trimmedPcm, 0, 0.3) < 0.001);
+  assert.ok(rms(trimmedPcm, 0.75, 1.3) > 0.03);
+  assert.equal(Number(probe(trimmedDirect).format.duration), 1.5);
   const fallbackWav = await exportFile('fallback-mono','audio',{formatId:'wav',mimeType:'audio/wav',sampleRate:44100,channels:1},{forceFallback:true});
   const fallbackMetadata = probe(fallbackWav).streams[0];
   assert.equal(fallbackMetadata.sample_rate,'44100'); assert.equal(fallbackMetadata.channels,1);
