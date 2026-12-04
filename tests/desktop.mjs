@@ -123,17 +123,6 @@ try {
 
   await menu('Export video');
   dialog = page.getByRole('dialog', { name: 'Export settings' });
-  const preview = dialog.getByRole('region', { name: 'Export preview' });
-  await btn('Sequence', preview).click();
-  assert.equal(await btn('Sequence', preview).getAttribute('aria-pressed'), 'true');
-  await btn('Output', preview).click();
-  await btn('Play preview', preview).click();
-  await page.waitForFunction(() => Number(document.querySelector('.export-preview input')?.value) > 0.1);
-  await btn('Pause preview', preview).click();
-  const position = preview.getByRole('slider', { name: 'Export preview position' });
-  await position.focus();
-  await position.press('Home');
-  assert.equal(Number(await position.inputValue()), 0);
   const confirm = btn('Export Video', dialog);
   const unsupported = dialog.getByRole('alert');
   await page.waitForFunction(() => {
@@ -145,12 +134,23 @@ try {
   if (await unsupported.isVisible()) {
     assert.equal(process.platform, 'win32', await unsupported.innerText());
     assert.match(await unsupported.innerText(), /encode|export format/);
-    await page.waitForFunction(() => document.activeElement?.classList.contains('export-error'));
     console.log(`Windows encoder check: ${(await unsupported.innerText()).split('\n')[0]}`);
+    await page.waitForFunction(() => document.activeElement?.classList.contains('export-error'));
     await btn('Try WebM', unsupported).click();
     await unsupported.waitFor({ state: 'hidden' });
     extension = '.webm';
   }
+  const preview = dialog.getByRole('region', { name: 'Export preview' });
+  await btn('Sequence', preview).click();
+  assert.equal(await btn('Sequence', preview).getAttribute('aria-pressed'), 'true');
+  await btn('Output', preview).click();
+  await btn('Play preview', preview).click();
+  await page.waitForFunction(() => Number(document.querySelector('.export-preview input')?.value) > 0.1);
+  await btn('Pause preview', preview).click();
+  const position = preview.getByRole('slider', { name: 'Export preview position' });
+  await position.focus();
+  await position.press('Home');
+  assert.equal(Number(await position.inputValue()), 0);
   await confirm.click();
   const output = await findDownload(extension);
   const metadata = JSON.parse(run('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', output]));
