@@ -95,6 +95,7 @@ const Timeline: React.FC<TimelineProps> = ({
   // Snap indicator state
   const [snapIndicator, setSnapIndicator] = useState<{ time: number } | null>(null);
   const [gapContextMenu, setGapContextMenu] = useState<{ x: number; y: number; trackId: number; gapStart: number; gapEnd: number } | null>(null);
+  const gapMenuRef = useRef<HTMLDivElement>(null);
   const [selectedGap, setSelectedGap] = useState<{ trackId: number; gapStart: number; gapEnd: number } | null>(null);
   const [assetDrop, setAssetDrop] = useState<{ trackId: number; time: number } | null>(null);
 
@@ -105,6 +106,20 @@ const Timeline: React.FC<TimelineProps> = ({
   const previousContentEnd = useRef(0);
   const zoomAnchor = useRef<{ time: number; x: number } | null>(null);
   const [viewportWidth, setViewportWidth] = useState(0);
+
+  useLayoutEffect(() => {
+    const menu = gapMenuRef.current;
+    if (!menu || !gapContextMenu) return;
+    const placeMenu = () => {
+      const { width, height } = menu.getBoundingClientRect();
+      const inset = 4;
+      menu.style.left = `${Math.max(inset, Math.min(gapContextMenu.x, window.innerWidth - width - inset))}px`;
+      menu.style.top = `${Math.max(inset, Math.min(gapContextMenu.y, window.innerHeight - height - inset))}px`;
+    };
+    placeMenu();
+    window.addEventListener('resize', placeMenu);
+    return () => window.removeEventListener('resize', placeMenu);
+  }, [gapContextMenu]);
 
   useEffect(() => {
     if (!scrollViewportRef.current) return;
@@ -842,8 +857,8 @@ const Timeline: React.FC<TimelineProps> = ({
         <>
           <div className="fixed inset-0 z-40" onClick={() => setGapContextMenu(null)} />
           <div
+            ref={gapMenuRef}
             className="fixed z-50 min-w-[140px] rounded border border-black/40 bg-pp-dark py-1 shadow-xl"
-            style={{ left: gapContextMenu.x, top: gapContextMenu.y }}
           >
             <button
               type="button"

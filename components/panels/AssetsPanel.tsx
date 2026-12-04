@@ -716,7 +716,7 @@ const AssetsPanel: React.FC<AssetsPanelProps> = ({ onAddElement, onAddAsset, onP
                     className="relative flex-shrink-0 overflow-hidden rounded border border-white/10 bg-black/30"
                     style={{
                       width: assetViewMode === 'grid' ? '100%' : `${assetPreviewSize}px`,
-                      height: assetViewMode === 'grid' ? `${Math.max(88, assetPreviewSize + 18)}px` : `${assetPreviewSize}px`
+                      height: `${assetPreviewSize + (assetViewMode === 'grid' ? 24 : 0)}px`
                     }}
                   >
                     {renderAssetPreview(asset)}

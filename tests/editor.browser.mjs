@@ -128,8 +128,18 @@ try {
   assert.equal(await page.locator('[data-media-asset]').count(), 2);
   await button('Grid').click();
   assert.equal(await button('Grid').getAttribute('aria-pressed'), 'true');
+  const gridThumbnail = page.locator('[data-media-asset] video').first();
+  const thumbnailHeight = () => gridThumbnail.evaluate(video => video.parentElement.getBoundingClientRect().height);
+  const initialThumbnailHeight = await thumbnailHeight();
   await button('Larger thumbnails').click();
-  await button('Smaller thumbnails').click();
+  assert.ok(await thumbnailHeight() > initialThumbnailHeight);
+  const smallerThumbnails = button('Smaller thumbnails');
+  for (let step = 0; step < 3; step++) {
+    const previousHeight = await thumbnailHeight();
+    await smallerThumbnails.click();
+    assert.ok(await thumbnailHeight() < previousHeight);
+  }
+  assert.ok(await smallerThumbnails.isDisabled());
   await button('List').click();
   await page.getByRole('textbox', { name: 'Search media' }).fill('silent');
   assert.equal(await page.locator('[data-media-asset]').count(), 1);
@@ -161,6 +171,19 @@ try {
   await menu('Edit', 'Undo');
   assert.equal((await saved()).elements[0].x, dropped.x);
   await menu('Edit', 'Undo');
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await media('silent.mp4').dragTo(firstVideoLane, { targetPosition: { x: 180, y: 20 } });
+  const bottomGap = audioLane.getByRole('button', { name: 'Sequence gap at 00:00' });
+  await bottomGap.waitFor();
+  const gapBox = await bottomGap.boundingBox();
+  await page.mouse.click(gapBox.x + gapBox.width - 8, gapBox.y + gapBox.height - 3, { button: 'right' });
+  const deleteAllGaps = button('Delete All Gaps');
+  assert.ok(await deleteAllGaps.evaluate(item => item.getBoundingClientRect().bottom <= window.innerHeight));
+  await deleteAllGaps.click();
+  assert.equal((await saved()).elements[0].startTime, 0);
+  await menu('Edit', 'Undo');
+  await menu('Edit', 'Undo');
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await media('clip.mp4').dragTo(sourceDock);
   await sourceMonitor.locator('video').waitFor();
   const timelineDivider = page.getByRole('separator', { name: 'Resize timeline' });
