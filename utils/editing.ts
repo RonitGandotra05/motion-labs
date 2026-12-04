@@ -193,3 +193,77 @@ export function emptySequenceRanges(elements: EditorElement[]): [number, number]
   }
   return gaps;
 }
+
+// An overlap or a linked edit must move as one unit. Neighboring units can
+// advance independently until they meet an earlier edit or a locked unit.
+export function compactTrackGaps(elements: EditorElement[], tracks: Track[]) {
+  const parent = elements.map((_, index) => index);
+  const root = (index: number) => {
+    while (index !== parent[index]) {
+      parent[index] = parent[parent[index]];
+      index = parent[index];
+    }
+    return index;
+  };
+  const join = (from: number, to: number) => { parent[root(to)] = root(from); };
+  const groups = new Map<string, number>();
+  const lanes = new Map<number, number[]>();
+  elements.forEach((clip, index) => {
+    const lane = lanes.get(clip.trackId) ?? [];
+    lane.push(index);
+    lanes.set(clip.trackId, lane);
+    if (clip.groupId) {
+      const first = groups.get(clip.groupId);
+      if (first === undefined) groups.set(clip.groupId, index);
+      else join(first, index);
+    }
+  });
+  const edges: { prior: number; next: number; gap: number }[] = [];
+  const tolerance = 1e-7;
+  for (const lane of lanes.values()) {
+    lane.sort((a, b) => elements[a].startTime - elements[b].startTime);
+    let first = lane[0];
+    let end = elements[first].startTime + elements[first].duration;
+    for (const index of lane.slice(1)) {
+      const clip = elements[index];
+      if (clip.startTime < end - tolerance) {
+        join(first, index);
+        end = Math.max(end, clip.startTime + clip.duration);
+      } else {
+        edges.push({ prior: first, next: index, gap: Math.max(0, clip.startTime - end) });
+        first = index;
+        end = clip.startTime + clip.duration;
+      }
+    }
+  }
+  const locked = new Set(tracks.filter(track => track.isLocked).map(track => track.id));
+  const shifts = new Map<number, number>();
+  elements.forEach((clip, index) => {
+    const unit = root(index);
+    shifts.set(unit, Math.min(shifts.get(unit) ?? Infinity, locked.has(clip.trackId) ? 0 : clip.startTime));
+  });
+  const downstream = new Map<number, { next: number; gap: number }[]>();
+  for (const edge of edges) {
+    const prior = root(edge.prior);
+    const next = root(edge.next);
+    if (prior === next) continue;
+    const items = downstream.get(prior) ?? [];
+    items.push({ next, gap: edge.gap });
+    downstream.set(prior, items);
+  }
+  const pending = new Set(shifts.keys());
+  for (const prior of pending) {
+    pending.delete(prior);
+    for (const { next, gap } of downstream.get(prior) ?? []) {
+      const allowable = shifts.get(prior)! + gap;
+      if (allowable < shifts.get(next)! - tolerance) {
+        shifts.set(next, allowable);
+        pending.add(next);
+      }
+    }
+  }
+  return elements.flatMap((clip, index): [string, Partial<EditorElement>][] => {
+    const shift = shifts.get(root(index))!;
+    return shift > tolerance ? [[clip.id, { startTime: Math.max(0, clip.startTime - shift) }]] : [];
+  });
+}

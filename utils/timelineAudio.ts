@@ -2,16 +2,16 @@ import { ALL_FORMATS, AudioBufferSink, Input, UrlSource, type WrappedAudioBuffer
 import type { EditorElement, Track } from '../types';
 import { audibleSource, audioGainAt, sourceTimeAt } from './mediaTiming';
 
-// Only the current decoding packet and a one-second mix are retained per active clip.
-export async function* renderTimelineAudio(elements: EditorElement[], tracks: Track[], duration: number, sampleRate = 48000, channels = 2) {
+// Only the current decoding packet and a bounded mix are retained per active clip.
+export async function* renderTimelineAudio(elements: EditorElement[], tracks: Track[], duration: number, sampleRate = 48000, channels = 2, blockSeconds = 1) {
   const clips = elements.filter(clip => audibleSource(clip, tracks));
   const cursors = new Map<string, {
     input: Input; sink: AudioBufferSink; iterator?: AsyncGenerator<WrappedAudioBuffer>; packet?: WrappedAudioBuffer; done?: boolean;
   }>();
   const finished = new Set<string>();
   try {
-    for (let startFrame = 0; startFrame < Math.ceil(duration * sampleRate); startFrame += sampleRate) {
-      const count = Math.min(sampleRate, Math.ceil(duration * sampleRate) - startFrame);
+    for (let startFrame = 0; startFrame < Math.ceil(duration * sampleRate); startFrame += sampleRate * blockSeconds) {
+      const count = Math.min(sampleRate * blockSeconds, Math.ceil(duration * sampleRate) - startFrame);
       const start = startFrame / sampleRate;
       const end = (startFrame + count) / sampleRate;
       const context = new OfflineAudioContext(channels, count, sampleRate);

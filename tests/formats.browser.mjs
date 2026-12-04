@@ -181,8 +181,8 @@ try {
   if (engine === chromium) {
     await button('Export').click();
     const dialog = page.getByRole('dialog',{name:'Export settings'});
-    assert.equal(await dialog.getByRole('button',{name:/^4K UHD/}).getAttribute('aria-pressed'), 'true');
-    await dialog.getByText(/Output: 3840x3840 at 24 FPS/).waitFor();
+    assert.equal(await dialog.getByRole('button',{name:/^Full HD 1080p/}).getAttribute('aria-pressed'), 'true');
+    await dialog.getByText(/Output: 1920x1920 at 24 FPS/).waitFor();
     await dialog.getByText(/Upscaling preserves framing/).waitFor();
     await dialog.getByRole('button',{name:/^HD 720p/}).click();
     await dialog.getByLabel('Frame rate').selectOption('60');
@@ -224,9 +224,35 @@ try {
     assert.ok(youtubeStreams.some(stream => stream.codec_name === 'h264' && stream.width === 3840 &&
       stream.height === 2160 && stream.avg_frame_rate === '60/1' && Number(stream.nb_read_frames) >= 120), JSON.stringify(youtubeStreams));
     assert.ok(youtubeStreams.some(stream => stream.codec_name === 'aac' && stream.sample_rate === '48000'));
+
+    const compact = await browser.newPage({ viewport: { width: 390, height: 700 }, acceptDownloads: true });
+    await compact.addInitScript(() => {
+      const original = VideoEncoder.isConfigSupported.bind(VideoEncoder);
+      VideoEncoder.isConfigSupported = config => config.codec.startsWith('avc')
+        ? Promise.resolve({ supported: false, config }) : original(config);
+    });
+    await compact.goto(origin);
+    await button('Add text', compact).click();
+    await button('Export', compact).click();
+    const compactDialog = compact.getByRole('dialog', { name: 'Export settings' });
+    const error = compactDialog.getByRole('alert');
+    await error.getByText(/cannot encode this resolution/).waitFor();
+    assert.ok(await error.evaluate(node => {
+      const box = node.getBoundingClientRect();
+      return document.activeElement === node && box.top >= 0 && box.bottom < innerHeight;
+    }));
+    assert.equal(await button('Export Video', compactDialog).isEnabled(), false);
+    await button('Try WebM', error).click();
+    await error.waitFor({ state: 'hidden' });
+    const recovered = compact.waitForEvent('download', { timeout: 30000 });
+    await button('Export Video', compactDialog).click();
+    const recoveredPath = file('recovered.webm');
+    await (await recovered).saveAs(recoveredPath);
+    assert.equal(JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', recoveredPath])).streams[0].codec_name, 'vp9');
+    await compact.close();
   }
   assert.deepEqual(errors,[]);
-  console.log(`${engine.name()} passed mixed batch import, preview, crop/zoom, stereo waveform magnification, reload${engine === chromium ? ', and square, Instagram Reels, and 4K 60 FPS YouTube MP4 exports' : ''}.`);
+  console.log(`${engine.name()} passed mixed batch import, preview, crop/zoom, stereo waveform magnification, reload${engine === chromium ? ', square, Instagram Reels, and 4K 60 FPS YouTube MP4 exports, and focused MP4 error with WebM recovery at mobile width' : ''}.`);
 } finally {
   await browser.close();
   await server.close();

@@ -1,0 +1,30 @@
+appId: studio.motionlabs.editor
+productName: Motion Labs
+directories:
+  output: release
+files:
+  - dist/**
+  - desktop/main.cjs
+  - desktop/preload.cjs
+  - desktop/icon.png
+  - package.json
+  - '!node_modules/**'
+asar: true
+mac:
+  target: [zip, dmg]
+  identity: '-'
+  hardenedRuntime: false
+  notarize: false
+  icon: desktop/icon.png
+  category: public.app-category.video
+  extendInfo:
+    NSCameraUsageDescription: Motion Labs uses the camera when you record a clip.
+    NSMicrophoneUsageDescription: Motion Labs uses the microphone when you record audio.
+win:
+  target: [nsis]
+  icon: desktop/icon.png
+  signExecutable: false
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  artifactName: Motion-Labs-Windows-${arch}-Setup.${ext}

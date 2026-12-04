@@ -1,4 +1,5 @@
 import { EditorElement, Track } from '../types';
+import { exportStep } from './exportStep';
 
 export interface ExportFormatOption {
   label: string;
@@ -19,6 +20,7 @@ export interface ExportOptions {
   filename: string;
   mediaType?: ExportMediaType;
   includeCaptions?: boolean;
+  copySource?: boolean;
   // Video-specific options
   fps?: number;
   presetId?: ExportPreset['id'];
@@ -130,15 +132,15 @@ export function getVideoEncoderProfile(mimeType: string, width: number, height: 
   return { fullCodecString: `avc1.4200${level?.id ?? '3e'}` };
 }
 
-export const checkVideoExport = async (mimeType: string, width: number, height: number, fps: number, bitrate: number, audioBitrate?: number) => {
+export const checkVideoExport = async (mimeType: string, width: number, height: number, fps: number, bitrate: number, audioBitrate?: number, signal?: AbortSignal) => {
   const { canEncodeAudio, canEncodeVideo } = await import('mediabunny');
   const mp4 = mimeType === 'video/mp4';
   const codec = mp4 ? 'avc' : mimeType.includes('vp8') ? 'vp8' : 'vp9';
   // Mediabunny passes the additional options through to the WebCodecs config.
   const config = { width, height, bitrate, framerate: fps, ...getVideoEncoderProfile(mimeType, width, height, fps, bitrate) };
-  if (!await canEncodeVideo(codec, config)) return 'This browser cannot encode this resolution, frame rate and format together. Try a lower setting or change formats.';
-  if (audioBitrate && !await canEncodeAudio(mp4 ? 'aac' : 'opus', { sampleRate: 48000, numberOfChannels: 2, bitrate: audioBitrate })) {
-    return 'This browser cannot encode audio in this format. Choose another video format or try another browser.';
+  if (!await exportStep(canEncodeVideo(codec, config), signal, 10_000)) return 'This device cannot encode this resolution, frame rate and format together. Try a lower setting or change formats.';
+  if (audioBitrate && !await exportStep(canEncodeAudio(mp4 ? 'aac' : 'opus', { sampleRate: 48000, numberOfChannels: 2, bitrate: audioBitrate }), signal, 10_000)) {
+    return 'This device cannot encode audio in this format. Choose another video format.';
   }
 };
 

@@ -26,9 +26,9 @@ Motion Labs puts the Source Monitor, Program Monitor, and Timeline on screen tog
 2. **Build your sequence.** Use the **+** beside an asset to add it to the timeline. Desktop users can also drag media onto a track or double-click an asset. Adding a video with audio creates linked video and audio clips. Use **Mark in** and **Mark out** in the Source Monitor to add only the part you need.
 3. **Make it yours.** Select a clip, open **Properties**, and adjust its position, size, styling, sound, or transitions. Use **Color** for grading. Set a landscape, portrait, or square aspect ratio beside the preview timecode.
 4. **Find your rhythm.** Move and trim clips, split at the playhead, snap to nearby edges, and add markers. On smaller screens, **Add text**, **Split**, and **Delete** sit directly below the preview; scroll the action row if needed.
-5. **Save or share.** **File → New project** keeps your current project in this browser and starts a separate project. **File → Open project** lists your saved projects and their storage use. It can also import a portable `.motionlabs` backup. **File → Save project** downloads a backup with the timeline, markers, framing, and full media library.
+5. **Save or share.** **File → Save project** writes to local storage immediately. Edits also autosave. Choose **Download project backup** to make a portable `.motionlabs` file with the timeline and media. **File → Open project** reopens saved work and restores backups.
 
-> Your media library and editing state are stored locally in IndexedDB. **File → New project** starts a fresh timeline using the same media library. Download a project file to back up or move your work.
+Click the project name in the header to rename it. **File → Open project** can rename and back up any saved project, and delete an archived project. Each project has its own media library. Duplicate names get a numeric suffix such as `Untitled project (2)`.
 
 ### Media compatibility
 
@@ -93,17 +93,38 @@ npm run test:media  # Chromium import, export, and long-source checks
 npm run test:webkit # WebKit media storage and reload checks
 npm run test:formats # Mixed-format imports, crop, zoom, waveforms, and export
 npm run test:projects # IndexedDB migration, project history, backup, and deletion
+npm run test:desktop # macOS or Windows Electron integration using the built app
 npm run build       # Create the production app in dist/
 npm run preview     # Preview the production build
 ```
 
 Browser suites require FFmpeg and FFprobe on PATH and the corresponding Playwright browsers. Set `TEST_LONG_EXPORT=1` for a full 13-minute 720p encode.
 
-Video export starts at 4K and matches sampled footage cadence by default. The YouTube preset uses SDR MP4 with a resolution- and frame-rate-specific bitrate. The Instagram Reels preset exports 1080 × 1920 at 30 FPS by default, offers 1440 × 2560, and fits wider sequences inside the vertical frame. The dialog shows output dimensions, target bitrates, and whether frame sampling or upscaling is needed.
+Video export starts with the 1080p Balanced preset and matches sampled footage cadence. Play or scrub the export preview, and select **Output** to see the selected framing. The YouTube preset uses SDR MP4 with a resolution- and frame-rate-specific bitrate. Instagram Reels starts at 1080 × 1920 at 30 FPS and offers 1440 × 2560. Export details include frame sampling, upscaling, and padding. When an unchanged clip and the selected output are compatible, **Copy source streams if compatible** can bypass re-encoding. If MP4 is unavailable, choose WebM in the error panel.
 
 Local projects retain their existing media files when you switch projects. Archive deletion frees that project's media. Browser storage can be cleared or evicted, so keep downloadable project backups for work you need to retain.
 
 Styles are compiled locally with Tailwind and PostCSS, so the editor does not depend on a runtime styling CDN.
+
+### Desktop app and storage
+
+```bash
+npm run build
+npm run desktop
+npm run package:mac  # Apple Silicon and Intel disk images and ZIP archives
+npm run package:win  # Windows x64 NSIS setup EXE
+```
+
+Packages are built in `release/`. The Electron app runs locally and is independent of the Netlify site. Browser and desktop libraries are separate. Use a `.motionlabs` backup to move a project between them.
+
+| Platform | Desktop library |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\Motion Labs\Library` |
+| macOS | `~/Library/Application Support/Motion Labs/Library` |
+
+Choose **File → Open project → Open library folder** to locate it. Project records use IndexedDB on disk. Media is stored in the same library using Chromium’s private filesystem where available, with IndexedDB chunks as a fallback. Clips reference saved source files instead of writing a new media copy for each edit. Save a portable backup before removing or relocating this folder. Exports go to the location selected in the download dialog.
+
+The standalone Windows build is unsigned. The macOS builds do not have Developer ID notarization. Installation prompts depend on the operating system and device policy.
 
 ### Deploy
 

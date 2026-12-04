@@ -489,3 +489,61 @@ html:not(.dark) .preview-stage > .preview-empty strong { color: var(--pp-text-br
 .header-project-name { min-width: 0; max-width: 185px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: var(--pp-text-dim); padding: 4px 7px; border-radius: 4px; }
 .header-project-name:hover { background: var(--pp-bg-light); color: var(--pp-text-bright); }
 @media (max-width: 550px) { .header-project-name { display: none; } }
+
+.editor-save-notice {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 110;
+  padding: 10px 14px;
+  border: 1px solid var(--pp-border);
+  border-radius: 8px;
+  background: var(--pp-bg-medium);
+  color: var(--pp-text-bright);
+  box-shadow: 0 8px 24px #0004;
+}
+
+.export-dialog {
+  width: min(970px, 95vw);
+  max-height: 94dvh;
+  overflow: auto;
+  scroll-padding-block-end: 52px;
+  padding: clamp(14px, 2vw, 24px);
+}
+.export-workspace { display: flex; align-items: flex-start; gap: 20px; }
+.export-preview { flex: 1.25; min-width: 0; position: sticky; top: 0; }
+.export-fields { flex: 1; min-width: 0; }
+.export-preview-heading, .export-preview-transport {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-block: 6px 10px;
+  color: var(--pp-text-bright);
+  font-size: 12px;
+}
+.export-preview-heading h3 { font-weight: 650; }
+.export-preview-heading [role="group"] { display: flex; gap: 4px; }
+.export-preview-heading [aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--pp-accent); }
+.export-preview-matte {
+  display: grid;
+  place-items: center;
+  height: 300px;
+  border: 1px solid var(--pp-border);
+  border-radius: 10px;
+  background: var(--pp-bg-darkest);
+  overflow: hidden;
+}
+.export-preview-frame { display: grid; place-items: center; background: #000; }
+.export-preview-stage { background: #000; padding: 0 !important; }
+.export-preview-transport input { flex: 1; min-width: 45px; }
+.export-preview-transport output { white-space: nowrap; color: var(--pp-text-dim); }
+.export-error { margin: 12px 0; padding: 10px 12px; border: 1px solid #d06458; border-radius: 8px; font-size: 13px; }
+.export-error button { margin-top: 8px; }
+.export-actions { position: sticky; bottom: -1px; z-index: 3; margin-top: 12px; padding: 10px 0 2px; background: inherit; }
+@media (max-width: 740px) {
+  .export-workspace { display: grid; gap: 14px; }
+  .export-preview { position: static; }
+  .export-preview-matte { height: 180px; }
+  .export-preview-frame { max-width: min(100%, 92%); max-height: 170px; width: auto !important; height: 100%; }
+}

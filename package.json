@@ -1,7 +1,7 @@
 {
   "name": "motion-labs",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,7 +13,11 @@
     "test:editor": "node tests/editor.browser.mjs",
     "test:webkit": "node tests/webkit.browser.mjs",
     "test:formats": "node tests/formats.browser.mjs",
-    "test:projects": "node tests/projects.browser.mjs"
+    "test:projects": "node tests/projects.browser.mjs",
+    "test:desktop": "node tests/desktop.mjs",
+    "desktop": "electron .",
+    "package:mac": "npm run build && electron-builder --config desktop/builder.yml --mac --arm64 --x64",
+    "package:win": "npm run build && electron-builder --config desktop/builder.yml --win --x64"
   },
   "dependencies": {
     "mediabunny": "1.26.0",
@@ -26,10 +30,15 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.0.0",
     "autoprefixer": "^10.6.1",
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0",
     "playwright": "1.61.1",
     "postcss": "^8.5.28",
     "tailwindcss": "^3.4.17",
     "typescript": "~5.8.2",
     "vite": "^6.2.0"
-  }
+  },
+  "main": "desktop/main.cjs",
+  "description": "Offline video editing for macOS, Windows and the web",
+  "author": "Motion Labs"
 }

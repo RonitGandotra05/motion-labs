@@ -379,7 +379,7 @@ try {
   const marks = (await saved()).sequenceMarks;
   assert.ok(Math.abs(marks.in - 1) < 0.05 && Math.abs(marks.out - 3) < 0.05);
   const backup = page.waitForEvent('download');
-  await menu('File', 'Save project');
+  await menu('File', 'Download project backup');
   const file = path.join(dir, (await backup).suggestedFilename());
   await (await backup).saveAs(file);
   assert.equal((await readFile(file)).subarray(0, 12).toString(), 'MOTIONLABS2\n');

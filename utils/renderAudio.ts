@@ -2,10 +2,11 @@ import { AudioBufferSource, Mp4OutputFormat, Output, WavOutputFormat, WebMOutput
 import { type ExportAudioRenderRequest } from './exportAudio';
 import { createExportTarget } from './exportTarget';
 import { renderTimelineAudio } from './timelineAudio';
+import { exportStep } from './exportStep';
 
 export const exportProjectAudio = async ({ elements, tracks = [], duration, options, onProgress, signal }: ExportAudioRenderRequest) => {
   const codec = options.formatId === 'wav' ? 'pcm-s16' : options.formatId === 'm4a' ? 'aac' : 'opus';
-  if (!await canEncodeAudio(codec, { sampleRate: options.sampleRate, numberOfChannels: options.channels })) throw new Error('This browser cannot encode this audio format. Choose WAV or WebM.');
+  if (!await exportStep(canEncodeAudio(codec, { sampleRate: options.sampleRate, numberOfChannels: options.channels }), signal, 10_000)) throw new Error('This device cannot encode this audio format. Choose WAV or WebM.');
   const extension = options.formatId;
   const file = await createExportTarget(`${options.filename}.${extension}`, options.mimeType);
   const format = extension === 'wav' ? new WavOutputFormat() : extension === 'm4a' ? new Mp4OutputFormat({ fastStart: 'fragmented' }) : new WebMOutputFormat();
@@ -13,16 +14,26 @@ export const exportProjectAudio = async ({ elements, tracks = [], duration, opti
   const source = new AudioBufferSource({ codec, bitrate: (options.bitrateKbps || 256) * 1000 });
   output.addAudioTrack(source);
   let time = 0;
+  const mixer = renderTimelineAudio(elements, tracks, duration, options.sampleRate, options.channels, 8);
   try {
     signal?.throwIfAborted();
-    await output.start();
-    for await (const buffer of renderTimelineAudio(elements, tracks, duration, options.sampleRate, options.channels)) {
+    await exportStep(output.start(), signal);
+    let next = await exportStep(mixer.next(), signal);
+    while (next.done === false) {
+      const buffer = next.value;
       signal?.throwIfAborted();
-      await source.add(buffer); time += buffer.duration;
+      await exportStep(source.add(buffer), signal); time += buffer.duration;
       onProgress?.(Math.min(0.99, time / duration));
       await new Promise(resolve => setTimeout(resolve, 0));
+      next = await exportStep(mixer.next(), signal);
     }
-    source.close(); signal?.throwIfAborted(); await output.finalize();
+    source.close(); signal?.throwIfAborted(); await exportStep(output.finalize(), signal);
     signal?.throwIfAborted(); await file.download(); onProgress?.(1);
-  } catch (error) { await output.cancel().catch(() => {}); await file.abort(); throw error; }
+  } catch (error) {
+    void output.cancel().catch(() => {});
+    await file.abort();
+    throw error;
+  } finally {
+    void mixer.return(undefined).catch(() => {});
+  }
 };

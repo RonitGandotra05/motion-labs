@@ -242,7 +242,25 @@ try {
     return false;
   });
   assert.equal(canceled,true);
+  const copyFixture = path.join(directory, 'copy-source.mp4');
+  ffmpeg('-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=24:duration=2', '-c:v', 'libx264',
+    '-preset', 'ultrafast', '-crf', '18', '-y', copyFixture);
+  const copiedFile = page.waitForEvent('download', { timeout: 30000 });
+  const copied = await page.evaluate(async encoded => {
+    const { copyUnchangedVideo } = await import('/utils/copyVideo.ts');
+    const src = URL.createObjectURL(new Blob([Uint8Array.fromBase64(encoded)], { type: 'video/mp4' }));
+    const clip = { ...window.__edit.elements[0], startTime: 0, mediaOffset: 0, duration: 2, props: { src, isMuted: true } };
+    try {
+      return await copyUnchangedVideo([clip], window.__edit.tracks, 2, 1280, 720, 24, 'video/mp4', 'copy-result.mp4');
+    } finally { URL.revokeObjectURL(src); }
+  }, await readFile(copyFixture, 'base64'));
+  assert.equal(copied, true, 'Compatible MP4 fell back to re-encoding');
+  const copiedOutput = path.join(directory, 'copy-result.mp4');
+  await (await copiedFile).saveAs(copiedOutput);
+  const frameHash = name => ffmpeg('-i', name, '-map', '0:v:0', '-f', 'hash', '-').toString().trim();
+  assert.equal(frameHash(copiedOutput), frameHash(copyFixture));
   let longExport;
+  let longAudioExport;
   if (process.env.TEST_LONG_EXPORT) {
     await page.evaluate(() => {
       const source = window.__edit.elements.map(clip => ({ ...clip, startTime: 0, mediaOffset: 0, duration: 780 }));
@@ -266,9 +284,17 @@ try {
         return Math.round(window.__heapPeak / 1024 ** 2);
       })
     };
+    const audioStart = Date.now();
+    const longAudio = await exportFile('full-length-audio', 'audio', { formatId: 'm4a', mimeType: 'audio/mp4', sampleRate: 48000, channels: 2 });
+    const longAudioMetadata = probe(longAudio);
+    assert.equal(longAudioMetadata.streams.length, 1);
+    assert.equal(longAudioMetadata.streams[0].codec_name, 'aac');
+    assert.equal(longAudioMetadata.streams[0].channels, 2);
+    assert.ok(Math.abs(Number(longAudioMetadata.format.duration) - 780) < 0.12);
+    longAudioExport = { duration: Number(longAudioMetadata.format.duration), wallSeconds: (Date.now() - audioStart) / 1000 };
   }
   assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({ passed:true, fixtureDuration:780, cpuThrottle:4, longExport, maxUiHeartbeatMs:Math.round(heartbeat), waveformBounds, formats:['MP4/H.264+AAC','WebM/VP9+Opus','WebM/VP8+Opus','WAV','M4A','WebM audio'], checked:['trim offsets','audio silence and sound','duration','2x audio speed','muted tracks','44.1kHz mono/Blob fallback','4K','cancellation','bounded waveform/ruler','blank-bin import','zoom','caption burn-in and exclusion','photo crop and zoom pixels'], artifacts:directory },null,2));
+  console.log(JSON.stringify({ passed:true, fixtureDuration:780, cpuThrottle:4, longExport, longAudioExport, maxUiHeartbeatMs:Math.round(heartbeat), waveformBounds, formats:['MP4/H.264+AAC','WebM/VP9+Opus','WebM/VP8+Opus','WAV','M4A','WebM audio'], checked:['trim offsets','audio silence and sound','duration','2x audio speed','muted tracks','44.1kHz mono/Blob fallback','4K','cancellation','bounded waveform/ruler','blank-bin import','zoom','caption burn-in and exclusion','photo crop and zoom pixels','identical decoded frames after MP4 stream copy'], artifacts:directory },null,2));
 } finally {
   await context.close(); await browser.close(); await server.close();
   if (!process.env.KEEP_MEDIA_TEST_ARTIFACTS) await rm(directory,{recursive:true,force:true});

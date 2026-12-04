@@ -16,6 +16,8 @@ interface MenuBarProps {
     commandMenus: EditorMenus;
     onNew: () => void;
     onSave: () => void;
+    onBackup: () => void;
+    onRename: () => void;
     onLoad: () => void;
     projectName: string;
     onExport: () => void;
@@ -27,7 +29,7 @@ interface MenuBarProps {
 }
 
 const MenuBar: React.FC<MenuBarProps> = ({
-    onNew, onSave, onLoad, projectName, onExport, onExportAudio,
+    onNew, onSave, onBackup, onRename, onLoad, projectName, onExport, onExportAudio,
     onToggleTheme, isDarkMode, activeWorkspace, onWorkspaceChange, commandMenus
 }) => {
     const [activeMenu, setActiveMenu] = useState<string | null>(null);
@@ -66,7 +68,8 @@ const MenuBar: React.FC<MenuBarProps> = ({
         File: [
             { label: 'New project', action: onNew },
             { label: 'Open project', action: onLoad },
-            { label: 'Save project', action: onSave },
+            { label: 'Save project', action: onSave, shortcut: '⌘/Ctrl S' },
+            { label: 'Download project backup', action: onBackup },
             { label: 'Export video', action: onExport },
             { label: 'Export audio', action: onExportAudio }
         ],
@@ -102,7 +105,7 @@ const MenuBar: React.FC<MenuBarProps> = ({
                 <div className="editor-brand">
                     <img src="/favicon.svg" alt="" width="36" height="36" />
                     <span>Motion<span className="brand-light"> Labs</span></span>
-                    <button type="button" className="header-project-name" title={projectName} aria-label={`Open projects, current project ${projectName}`} onClick={onLoad}>{projectName}</button>
+                    <button type="button" className="header-project-name" title="Rename project" aria-label={`Rename current project: ${projectName}`} onClick={onRename}>{projectName}</button>
                 </div>
                 <nav className="workspace-switcher" aria-label="Workspace">
                     {([['edit', 'Edit'], ['color', 'Color'], ['audio', 'Audio']] as const).map(([id, name]) => (

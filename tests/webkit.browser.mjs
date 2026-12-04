@@ -65,7 +65,7 @@ try {
   });
 
   const backup = page.waitForEvent('download');
-  await menu('File', 'Save project');
+  await menu('File', 'Download project backup');
   const file = path.join(directory, (await backup).suggestedFilename());
   await (await backup).saveAs(file);
   assert.ok((await stat(file)).size >= (await stat(source)).size);

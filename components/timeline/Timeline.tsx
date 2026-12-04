@@ -28,6 +28,7 @@ interface TimelineProps {
   snapEnabled?: boolean;
   onToggleSnap?: () => void;
   onCloseGaps?: () => void;
+  canCloseGaps?: boolean;
   onCloseGap?: (trackId: number, gapStart: number, gapEnd: number) => void;
   markers?: Marker[];
   sequenceMarks?: { in?: number; out?: number };
@@ -63,6 +64,7 @@ const Timeline: React.FC<TimelineProps> = ({
   snapEnabled = true,
   onToggleSnap,
   onCloseGaps,
+  canCloseGaps,
   onCloseGap,
   markers = [],
   sequenceMarks,
@@ -589,9 +591,9 @@ const Timeline: React.FC<TimelineProps> = ({
           {onCloseGaps && (
             <button
               onClick={onCloseGaps}
-              disabled={!availableGaps.length}
+              disabled={!canCloseGaps}
               className="gap-action pp-btn mr-2 h-[20px] px-2 py-0 text-[10px]"
-              data-tip="Delete All Gaps"
+              data-tip="Close gaps on every unlocked track"
             >
               Delete Gaps
             </button>

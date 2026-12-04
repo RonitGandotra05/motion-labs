@@ -23,6 +23,7 @@ interface VideoPreviewProps {
   onResetSelectedMediaToFrame: (ratio?: string) => void;
   duration: number;
   onAudioLevels: (levels: [number, number]) => void;
+  readOnly?: boolean;
 }
 
 const VideoPreview = ({
@@ -41,6 +42,7 @@ const VideoPreview = ({
   onResetSelectedMediaToFrame,
   duration,
   onAudioLevels,
+  readOnly = false,
 }: VideoPreviewProps) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -261,6 +263,7 @@ const VideoPreview = ({
   }, []);
 
   const handleElementMouseDown = (e: React.MouseEvent | React.TouchEvent, element: EditorElement) => {
+    if (readOnly) return;
     if ('button' in e && e.button !== 0) return;
     e.stopPropagation();
     // Do not prevent default unconditionally, otherwise inputs might fail, but okay for canvas drag
@@ -680,7 +683,7 @@ const VideoPreview = ({
       {/* Video preview area */}
       <div
         ref={stageRef}
-        className="preview-stage relative flex flex-1 w-full items-center justify-center overflow-hidden p-4 min-h-0"
+        className={`preview-stage relative flex flex-1 w-full items-center justify-center overflow-hidden min-h-0 ${readOnly ? 'export-preview-stage' : 'p-4'}`}
       >
         {elements.length === 0 ? (
           <div className="preview-empty pointer-events-none">
@@ -716,7 +719,7 @@ const VideoPreview = ({
         </div>
       </div>
 
-      <MonitorTransport
+      {!readOnly && <MonitorTransport
         currentTime={currentTime}
         duration={duration}
         isPlaying={isPlaying}
@@ -781,7 +784,7 @@ const VideoPreview = ({
             </button>
           </div>
         )}
-      />
+      />}
     </div>
   );
 };

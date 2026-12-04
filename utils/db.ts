@@ -219,20 +219,24 @@ function prepareAssets(files: MediaInput[], projectId: string): MediaWithOwner[]
 }
 
 async function storeWithFallback(db: IDBDatabase, assets: MediaWithOwner[], store: (records: StoredMedia[]) => Promise<void>) {
+  const diskFirst = !!window.motionLabsDesktop || assets.some(asset => asset.bytes >= 64 * 1024 * 1024);
   try {
-    await store(assets);
+    if (!diskFirst) {
+      await store(assets);
+      return;
+    }
   } catch (error) {
     if (!(error instanceof DOMException) || !['UnknownError', 'DataCloneError'].includes(error.name) || !assets.length) throw error;
-    const records: (StoredMedia & { storage: NonNullable<StoredMedia['storage']> })[] = [];
-    try {
-      for (const { blob, ...metadata } of assets) {
-        records.push({ ...metadata, storage: await stageMedia(db, blob) });
-      }
-      await store(records);
-    } catch (storageError) {
-      await Promise.allSettled(records.map(record => removeStagedMedia(db, record.storage)));
-      throw storageError;
+  }
+  const records: (StoredMedia & { storage: NonNullable<StoredMedia['storage']> })[] = [];
+  try {
+    for (const { blob, ...metadata } of assets) {
+      records.push({ ...metadata, storage: await stageMedia(db, blob) });
     }
+    await store(records);
+  } catch (storageError) {
+    await Promise.allSettled(records.map(record => removeStagedMedia(db, record.storage)));
+    throw storageError;
   }
 }
 
@@ -312,7 +316,35 @@ export const withoutBlobUrls = (elements: EditorElement[]) => elements.map(eleme
   return { ...element, props };
 });
 
-const conflictMessage = 'This project was changed in another tab. Save a backup of your edits, then reload to see the saved project.';
+const conflictMessage = 'This project was changed in another tab. Download a backup of your edits, then reload to see the saved project.';
+
+function uniqueName(requested: string, projects: SavedProject[], exceptId?: string) {
+  const name = requested.trim().slice(0, 100) || 'Untitled project';
+  const used = new Set(projects.map(asProject).filter(row => row.projectId !== exceptId).map(row => row.name.toLowerCase()));
+  let candidate = name;
+  for (let number = 2; used.has(candidate.toLowerCase()); number++) {
+    const suffix = ` (${number})`;
+    candidate = name.slice(0, 100 - suffix.length) + suffix;
+  }
+  return candidate;
+}
+
+export async function renameProject(projectId: string, name: string, expectedRevision?: string | null) {
+  const db = await initDB();
+  const tx = db.transaction(PROJECT_STORE, 'readwrite');
+  const done = commit(tx);
+  const store = tx.objectStore(PROJECT_STORE);
+  const rows = await readResult<SavedProject[]>(store.getAll());
+  const row = rows.map(asProject).find(record => record.projectId === projectId);
+  if (!row || (row.id === 'current' && (expectedRevision === undefined || (row.revision ?? null) !== expectedRevision))) {
+    await done;
+    throw new Error(conflictMessage);
+  }
+  const updated = { ...row, name: uniqueName(name, rows, projectId), revision: crypto.randomUUID(), updatedAt: Date.now() };
+  store.put(updated);
+  await done;
+  return updated;
+}
 
 function versionedProject(project: ProjectSnapshot, identity: ProjectIdentity, id = 'current'): SavedProject {
   return {
@@ -341,7 +373,8 @@ export const saveProjectState = async (project: ProjectSnapshot, expectedRevisio
     throw new Error('A source file is missing from this project’s browser storage.');
   }
   const record = versionedProject(project, {
-    projectId: details.projectId, name: details.name, createdAt: details.createdAt
+    projectId: details.projectId, name: current?.projectId === details.projectId ? current?.name ?? details.name : details.name,
+    createdAt: details.createdAt
   });
   store.put(record);
   await done;
@@ -384,7 +417,8 @@ export async function switchProject(
         next = { ...asProject(previous), id: 'current', revision: crypto.randomUUID(), updatedAt: Date.now() };
         store.delete(destination);
       } else {
-        next = versionedProject(destination.snapshot, newIdentity!);
+        const name = uniqueName(destination.name, await readResult<SavedProject[]>(store.getAll()));
+        next = versionedProject(destination.snapshot, { ...newIdentity!, name });
       }
       const previousIds = new Set(current?.elements.map(clip => clip.assetId));
       const used = [...new Set(outgoing.elements.flatMap(clip => clip.assetId && !previousIds.has(clip.assetId) ? [clip.assetId] : []))];

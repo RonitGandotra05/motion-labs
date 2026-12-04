@@ -13,12 +13,12 @@ import Timeline from './components/timeline/Timeline';
 import WorkspaceDivider from './components/ui/WorkspaceDivider';
 import MenuBar, { type EditorMenus, type WorkspaceMode } from './components/ui/MenuBar';
 import PanelDialog from './components/ui/PanelDialog';
-import { selectedClips, cloneClips, pasteClips, deleteClips, canRippleDelete, splitClips, splittableClips, emptySequenceRanges, editSequenceRange, type EditRange } from './utils/editing';
+import { selectedClips, cloneClips, pasteClips, deleteClips, canRippleDelete, splitClips, splittableClips, emptySequenceRanges, compactTrackGaps, editSequenceRange, type EditRange } from './utils/editing';
 import ToolsPanel from './components/ui/ToolsPanel';
 import type { ToolMode } from './components/ui/ToolsPanel';
 import { ProjectState, Track, EditorElement, ElementType, ElementProps, Marker, type SequenceMarks } from './types';
 import { DEFAULT_TRACKS, INITIAL_DURATION, PIXELS_PER_SECOND_DEFAULT, TIMELINE_TRACK_HEADER_WIDTH } from './constants';
-import { getAssetById, saveProjectState, loadProjectState, loadArchivedProject, switchProject, defaultProjectIdentity, withoutBlobUrls, type ProjectIdentity, type MediaAsset, type ProjectSnapshot } from './utils/db';
+import { getAssetById, saveProjectState, loadProjectState, loadArchivedProject, switchProject, renameProject, defaultProjectIdentity, withoutBlobUrls, type ProjectIdentity, type MediaAsset, type ProjectSnapshot } from './utils/db';
 import { saveProjectToFile, openProjectFilePicker, loadProjectFromFile } from './utils/projectFile';
 import { probeMedia, type MediaMetadata } from './utils/probeMedia';
 import { timelineEnd, sourceTimeAt, renderOrder } from './utils/mediaTiming';
@@ -65,7 +65,13 @@ function App() {
   const currentWrite = useRef(Promise.resolve());
   const autosaveReady = useRef(false);
   const [projectIdentity, setProjectIdentity] = useState(defaultProjectIdentity);
-  const [projectDialog, setProjectDialog] = useState<'open' | 'new' | null>(null);
+  const [projectDialog, setProjectDialog] = useState<'open' | 'new' | 'rename' | null>(null);
+  const [saveNotice, setSaveNotice] = useState('');
+  useEffect(() => {
+    if (!saveNotice) return;
+    const timeout = window.setTimeout(() => setSaveNotice(''), 2600);
+    return () => window.clearTimeout(timeout);
+  }, [saveNotice]);
   const switchingProject = useRef(false);
   const assetUrls = useRef(new Map<string, string>());
   const assetMetadata = useRef(new Map<string, Promise<MediaMetadata>>());
@@ -566,6 +572,11 @@ function App() {
       // Let focused controls keep their native keyboard activation.
       if ((e.key === ' ' || e.key === 'Enter') && (e.target as HTMLElement)?.closest('button, a')) return;
 
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void handleSaveProject();
+        return;
+      }
       // Undo/Redo: Cmd+Z / Cmd+Shift+Z
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -1458,7 +1469,8 @@ function App() {
   const sequenceGaps = () => emptySequenceRanges(project.elements).filter(([, end]) =>
     !project.elements.some(clip => clip.startTime >= end && project.tracks.some(track => track.id === clip.trackId && track.isLocked))
   );
-  const handleCloseGaps = () => closeTimeRanges(sequenceGaps());
+  const compactedClips = useMemo(() => compactTrackGaps(project.elements, project.tracks), [project.elements, project.tracks]);
+  const handleCloseGaps = () => handleTimelineEdit(compactedClips, true);
   const handleCloseGap = (_trackId: number, gapStart: number, gapEnd: number) =>
     closeTimeRanges(sequenceGaps().filter(([start, end]) => start >= gapStart - 1e-7 && end <= gapEnd + 1e-7));
 
@@ -1550,11 +1562,37 @@ function App() {
   });
 
   const handleSaveProject = async () => {
-    try {
-      await saveProjectToFile(activeSnapshot(), projectIdentity.name, projectIdentity.projectId);
-    } catch (error) {
-      alert(error instanceof Error ? error.message : 'Failed to save project backup.');
+    if (switchingProject.current || isRestoring) return;
+    const snapshot = activeSnapshot();
+    setSaveNotice('');
+    setStorageStatus('saving');
+    currentWrite.current = currentWrite.current.then(async () => {
+      try {
+        revision.current = await saveProjectState(snapshot, revision.current, projectIdentity);
+        setStorageStatus('saved');
+        setStorageError('');
+        setSaveNotice('Project saved locally');
+      } catch (error) {
+        setStorageStatus('error');
+        setStorageError(error instanceof Error ? error.message : 'Could not save the project.');
+      }
+    });
+    await currentWrite.current;
+  };
+
+  const renameLocalProject = async (id: string, name: string) => {
+    if (id !== projectIdentity.projectId) {
+      await renameProject(id, name);
+      return;
     }
+    const renaming = currentWrite.current.then(async () => {
+      const renamed = await renameProject(id, name, revision.current);
+      revision.current = renamed.revision ?? null;
+      setProjectIdentity({ projectId: id, name: renamed.name, createdAt: renamed.createdAt });
+    });
+    currentWrite.current = renaming.catch(() => {});
+    await renaming;
+    if (projectDialog === 'rename') setProjectDialog(null);
   };
 
   const switchLocalProject = async (destination: Parameters<typeof switchProject>[3], assets: MediaAsset[] = []) => {
@@ -1682,7 +1720,7 @@ function App() {
       { label: 'Add audio track', action: () => { saveToHistory(); setProject(prev => ({ ...prev, tracks: normalizeTrackTypes([...prev.tracks, createTrackRecord(Math.max(-1, ...prev.tracks.map(track => track.id)) + 1, 'audio')]) })); } },
       { label: 'Delete selected clip’s track', action: () => selectedElement && handleDeleteTrack(selectedElement.trackId), disabled: !selectedElement || project.tracks.length <= 1 || !!project.tracks.find(track => track.id === selectedElement?.trackId)?.isLocked },
       { label: 'Snap in timeline', checked: snapEnabled, action: () => setSnapEnabled(value => !value) },
-      { label: 'Close gaps', action: handleCloseGaps, disabled: !sequenceGaps().length },
+      { label: 'Close gaps', action: handleCloseGaps, disabled: !compactedClips.length },
       { label: 'Mark sequence in', shortcut: 'I', action: () => markSequence('in'), disabled: !sequenceEnd },
       { label: 'Mark sequence out', shortcut: 'O', action: () => markSequence('out'), disabled: !sequenceEnd },
       { label: 'Clear sequence marks', action: () => setSequenceMarks({}), disabled: sequenceMarks.in === undefined && sequenceMarks.out === undefined },
@@ -1759,6 +1797,7 @@ function App() {
       snapEnabled={snapEnabled}
       onToggleSnap={() => setSnapEnabled(!snapEnabled)}
       onCloseGaps={handleCloseGaps}
+      canCloseGaps={compactedClips.length > 0}
       onCloseGap={handleCloseGap}
       markers={project.markers}
       onAddMarker={handleAddMarker}
@@ -1792,6 +1831,7 @@ function App() {
   return (
     <div className="editor-shell flex flex-col overflow-hidden bg-pp-darkest text-pp-text">
       <div className="sr-only" role="status" aria-label="Project autosave">{storageStatus === 'saving' ? 'Saving project' : storageStatus === 'saved' ? 'Project saved locally' : 'Autosave failed'}</div>
+      {saveNotice && <div className="editor-save-notice" role="status">{saveNotice}</div>}
       {storageStatus === 'error' && <div role="alert" className="bg-red-950 px-3 py-2 text-sm text-red-100">Project autosave failed. {storageError}</div>}
       {missingMediaCount > 0 && <div role="alert" className="bg-red-950 px-3 py-2 text-sm text-red-100">
         {missingMediaCount} source {missingMediaCount === 1 ? 'file is' : 'files are'} unavailable in this browser. Your timeline has been preserved.
@@ -1800,6 +1840,8 @@ function App() {
         commandMenus={commandMenus}
         onNew={() => setProjectDialog('new')}
         onSave={handleSaveProject}
+        onBackup={() => void backupLocalProject(projectIdentity.projectId).catch(error => alert(String(error.message ?? error)))}
+        onRename={() => setProjectDialog('rename')}
         onLoad={() => setProjectDialog('open')}
         projectName={projectIdentity.name}
         onExport={() => handleExport()}
@@ -1971,6 +2013,7 @@ function App() {
       </PanelDialog>}
 
       {projectDialog && <ProjectsDialog key={projectDialog} mode={projectDialog} onClose={() => setProjectDialog(null)}
+        project={projectIdentity} onRename={renameLocalProject}
         onCreate={createLocalProject} onOpen={openLocalProject} onImport={importLocalProject} onBackup={backupLocalProject} />}
       <KeyboardShortcutsModal
         isOpen={showKeyboardShortcuts}

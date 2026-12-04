@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { selectedClips, cloneClips, pasteClips, deleteClips, canRippleDelete } from '../utils/editing.ts';
+import { selectedClips, cloneClips, pasteClips, deleteClips, canRippleDelete, compactTrackGaps } from '../utils/editing.ts';
 import type { EditorElement, Track } from '../types.ts';
 const tracks: Track[] = [{ id: 0, name: 'V1', type: 'video', isVisible: true, isLocked: false }, { id: 1, name: 'A1', type: 'audio', isVisible: true, isLocked: false }];
 const clip = (id: string, startTime = 0, duration = 5, trackId = 0, groupId?: string): EditorElement => ({ id, startTime, duration, trackId, groupId, type: 'VIDEO' as EditorElement['type'], name: id, mediaOffset: 0, x: 0, y: 0, width: 100, height: 100, rotation: 0, zIndex: 0, props: { playbackRate: 2 } });
@@ -39,4 +39,18 @@ test('ripple deletion merges overlapping selected intervals, affects only select
   const overlap = [...clips, clip('overlap', 4, 8)];
   assert.equal(canRippleDelete(overlap, clips.slice(0, 2)), false);
   assert.equal(deleteClips(overlap, clips.slice(0, 2), true), overlap);
+});
+test('close all gaps compacts separate photo and audio tracks and all following gaps', () => {
+  const photo = { ...clip('photo', 12, 2), type: 'IMAGE' as EditorElement['type'] };
+  const audio = { ...clip('sound', 4, 5, 1), type: 'AUDIO' as EditorElement['type'] };
+  assert.deepEqual(compactTrackGaps([photo, audio, clip('second photo', 20, 3)], tracks), [
+    ['photo', { startTime: 0 }], ['sound', { startTime: 0 }], ['second photo', { startTime: 2 }]
+  ]);
+});
+test('close all gaps preserves overlap, linked offsets, and locked tracks', () => {
+  const clips = [clip('video', 8, 5, 0, 'pair'), clip('audio', 8, 5, 1, 'pair'), clip('overlay', 10, 3), clip('next', 18)];
+  assert.deepEqual(compactTrackGaps(clips, tracks), [
+    ['video', { startTime: 0 }], ['audio', { startTime: 0 }], ['overlay', { startTime: 2 }], ['next', { startTime: 5 }]
+  ]);
+  assert.deepEqual(compactTrackGaps(clips, [tracks[0], { ...tracks[1], isLocked: true }]), [['next', { startTime: 13 }]]);
 });
