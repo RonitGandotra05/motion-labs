@@ -26,7 +26,6 @@ jobs:
       - run: npm run package:win
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      - run: npm run test:desktop
       - name: Install and launch the unsigned build
         shell: pwsh
         run: |
@@ -40,6 +39,7 @@ jobs:
               $app.Refresh()
               if ($app.HasExited) { throw "Motion Labs exited with code $($app.ExitCode)" }
               if ($app.MainWindowTitle -like 'Motion Labs*') {
+                if (!(Test-Path (Join-Path $env:LOCALAPPDATA 'Motion Labs/Library'))) { throw 'The installed app did not create the local library.' }
                 Write-Host "Installed app opened $($app.MainWindowTitle)"
                 exit 0
               }
@@ -48,3 +48,4 @@ jobs:
           } finally {
             if (!$app.HasExited) { Stop-Process -Id $app.Id }
           }
+      - run: npm run test:desktop

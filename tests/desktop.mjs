@@ -134,16 +134,33 @@ try {
   await position.focus();
   await position.press('Home');
   assert.equal(Number(await position.inputValue()), 0);
-  await btn('Export Video', dialog).click();
-  const output = await findDownload('.mp4');
+  const confirm = btn('Export Video', dialog);
+  const unsupported = dialog.getByRole('alert');
+  await page.waitForFunction(() => {
+    const settings = document.querySelector('[aria-label="Export settings"]');
+    return settings?.querySelector('[role="alert"]') || [...(settings?.querySelectorAll('button') ?? [])]
+      .some(button => button.textContent.trim() === 'Export Video' && !button.disabled);
+  });
+  let extension = '.mp4';
+  if (await unsupported.isVisible()) {
+    assert.equal(process.platform, 'win32', await unsupported.innerText());
+    assert.match(await unsupported.innerText(), /encode|export format/);
+    await page.waitForFunction(() => document.activeElement?.classList.contains('export-error'));
+    console.log(`Windows encoder check: ${(await unsupported.innerText()).split('\n')[0]}`);
+    await btn('Try WebM', unsupported).click();
+    await unsupported.waitFor({ state: 'hidden' });
+    extension = '.webm';
+  }
+  await confirm.click();
+  const output = await findDownload(extension);
   const metadata = JSON.parse(run('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', output]));
   const videoStream = metadata.streams.find(stream => stream.codec_type === 'video');
-  assert.equal(videoStream.codec_name, 'h264');
+  assert.equal(videoStream.codec_name, extension === '.mp4' ? 'h264' : 'vp9');
   assert.equal(videoStream.width, 1920);
-  assert.equal(metadata.streams.find(stream => stream.codec_type === 'audio').codec_name, 'aac');
+  assert.equal(metadata.streams.find(stream => stream.codec_type === 'audio').codec_name, extension === '.mp4' ? 'aac' : 'opus');
   assert.ok(Math.abs(Number(metadata.format.duration) - Math.max(...compacted.map(clip => clip.duration))) < 0.12);
   assert.deepEqual(errors, []);
-  console.log(`Electron ${process.platform}/${process.arch}: isolated disk storage, rename, duplicate names, timeline drag, gap deletion, Save, backup, relaunch, history deletion, preview, and H.264/AAC MP4 export passed.`);
+  console.log(`Electron ${process.platform}/${process.arch}: isolated disk storage, rename, duplicate names, timeline drag, gap deletion, Save, backup, relaunch, history deletion, preview, and ${extension === '.mp4' ? 'H.264/AAC MP4' : 'VP9/Opus WebM recovery'} export passed.`);
 } finally {
   await app?.close();
   await rm(profile, { recursive: true, force: true });
