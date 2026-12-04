@@ -16,8 +16,8 @@
     "test:projects": "node tests/projects.browser.mjs",
     "test:desktop": "node tests/desktop.mjs",
     "desktop": "electron .",
-    "package:mac": "npm run build && electron-builder --config desktop/builder.yml --mac --arm64 --x64",
-    "package:win": "npm run build && electron-builder --config desktop/builder.yml --win --x64"
+    "package:mac": "npm run build && electron-builder --config desktop/builder.yml --mac --arm64 --x64 --publish never",
+    "package:win": "npm run build && electron-builder --config desktop/builder.yml --win --x64 --publish never"
   },
   "dependencies": {
     "mediabunny": "1.26.0",
