@@ -486,6 +486,38 @@ html:not(.dark) .preview-stage > .preview-empty strong { color: var(--pp-text-br
 .project-dialog .pp-btn { padding: 5px 9px; min-height: 32px; }
 .project-dialog .project-primary { background: var(--pp-accent); color: var(--pp-on-accent); }
 .project-dialog .project-danger, .project-dialog .project-dialog-error { color: var(--pp-error, #ef6767); }
+
+.project-history { width: min(100%, 810px); padding: 24px; gap: 18px; border-radius: 16px; box-shadow: 0 24px 80px #0007; }
+.history-heading, .update-dialog-heading { display: flex; align-items: center; gap: 12px; }
+.history-heading h2 { font-size: 22px; }
+.history-symbol, .history-file-icon { display: grid; place-items: center; flex: none; color: var(--pp-accent); background: color-mix(in srgb, var(--pp-accent) 12%, var(--pp-bg-medium)); border: 1px solid var(--pp-border); border-radius: 10px; width: 42px; height: 42px; }
+.history-file-icon { width: 35px; height: 35px; color: var(--pp-text); }
+.history-tools, .history-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.history-search { display: flex; flex: 1; min-width: 0; }
+.history-search input { width: 100%; padding: 8px 11px; border-radius: 8px; }
+.project-history .project-list { gap: 8px; }
+.project-history .project-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; background: var(--pp-bg-medium); border: 1px solid var(--pp-border); border-radius: 10px; padding: 10px; }
+.project-history .project-list .history-current { border-color: color-mix(in srgb, var(--pp-accent) 43%, var(--pp-border)); }
+.history-name { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.history-name strong { color: var(--pp-text-bright); }
+.history-name span { color: var(--pp-text-bright); background: color-mix(in srgb, var(--pp-accent) 15%, var(--pp-bg-medium)); font-size: 10px; padding: 2px 6px; border-radius: 20px; }
+.project-list-meta .history-date { color: var(--pp-text-dim); font-size: 11px; }
+.project-history .history-open { border-color: color-mix(in srgb, var(--pp-accent) 45%, var(--pp-border)); color: var(--pp-text-bright); }
+.history-empty, .history-edit { padding: 12px; border: 1px solid var(--pp-border); border-radius: 8px; }
+.history-footer { border-top: 1px solid var(--pp-border); padding-top: 12px; }
+.history-storage { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; font-size: 12px; }
+.history-storage span { color: var(--pp-text-dim); }
+.update-dialog { max-width: 450px; }
+.update-message { color: var(--pp-text-bright); }
+.update-progress { width: 100%; accent-color: var(--pp-accent); }
+.header-button.header-update { background: color-mix(in srgb, var(--pp-accent) 15%, var(--pp-bg-medium)); border-color: color-mix(in srgb, var(--pp-accent) 43%, var(--pp-border)); }
+@media (max-width: 640px) {
+  .project-history { padding: 15px; gap: 13px; }
+  .project-history .project-list li { grid-template-columns: auto minmax(0, 1fr); }
+  .history-row-actions { grid-column: 1 / -1; justify-content: flex-start; }
+  .history-tools { flex-wrap: wrap; }
+  .history-search { min-width: min(100%, 160px); }
+}
 .header-project-name { min-width: 0; max-width: 185px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: var(--pp-text-dim); padding: 4px 7px; border-radius: 4px; }
 .header-project-name:hover { background: var(--pp-bg-light); color: var(--pp-text-bright); }
 @media (max-width: 550px) { .header-project-name { display: none; } }

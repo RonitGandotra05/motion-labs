@@ -23,6 +23,7 @@ jobs:
         run: choco install ffmpeg --yes --no-progress
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run test:updates
       - run: npm run package:win
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -49,3 +50,4 @@ jobs:
             if (!$app.HasExited) { Stop-Process -Id $app.Id }
           }
       - run: npm run test:desktop
+      - run: npm run test:windows-update

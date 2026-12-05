@@ -3,7 +3,7 @@ import useDialog from './useDialog';
 import ExportPreview from '../preview/ExportPreview';
 import { audibleSource } from '../../utils/mediaTiming';
 import { audioExportCodecs } from '../../utils/audioExportPlan';
-import { isStillClip, youtubeResolution } from '../../utils/videoExportPlan';
+import { isStillClip } from '../../utils/videoExportPlan';
 import { dominantFrameRate, effectiveFrameRate, qualityBitrate, readVideoFrameRate, supportedFrameRates, type ExportProfile } from '../../utils/exportQuality';
 import { DownloadIcon, MusicIcon, VideoIcon } from './Icons';
 import {
@@ -134,7 +134,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
     });
     const selectProfile = (next: ExportProfile) => {
         setProfile(next);
-        setPresetId(next === 'youtube' ? youtubeResolution(videoClips) : 'full-hd');
+        setPresetId(next === 'youtube' ? 'uhd-4k' : 'full-hd');
         setFrameRate('auto');
         setFormatMimeType(formats[0]?.mimeType ?? 'video/mp4');
         setAutomaticFormat(next === 'youtube');
@@ -165,20 +165,17 @@ const ExportModal: React.FC<ExportModalProps> = ({
                 }
                 return;
             }
-            const checkFormat = (mime: string, nativeAudioOnly = false) => checkVideoExport(mime, dimensions.width, dimensions.height, fps,
-                videoBitrate * 1_000_000, includesAudio ? embeddedAudioBitrate : undefined, controller.signal, nativeAudioOnly);
+            const checkFormat = (mime: string) => checkVideoExport(mime, dimensions.width, dimensions.height, fps,
+                videoBitrate * 1_000_000, includesAudio ? embeddedAudioBitrate : undefined, controller.signal);
             if (automaticFormat) {
-                const results = await Promise.all(formats.map(format => checkFormat(format.mimeType, true).catch(() => 'unavailable')));
-                const preferred = formats.find((_, index) => !results[index]);
-                if (!current) return;
-                if (preferred) {
-                    setFormatMimeType(preferred.mimeType);
-                    return;
-                }
-                const mp4 = formats.find(format => format.mimeType === 'video/mp4');
-                if (mp4 && !await checkFormat(mp4.mimeType)) {
-                    if (current) setFormatMimeType(mp4.mimeType);
-                    return;
+                for (const mime of ['video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus']) {
+                    if (!current) return;
+                    if (!formats.some(format => format.mimeType === mime)) continue;
+                    const failure = await checkFormat(mime).catch(() => 'Unavailable');
+                    if (!failure) {
+                        if (current) setFormatMimeType(mime);
+                        return;
+                    }
                 }
                 return 'No YouTube format is available at these settings. Try a lower resolution or frame rate.';
             }
@@ -358,7 +355,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
                                 <select id="export-profile" className="pp-input w-full rounded border px-3 py-2 text-sm"
                                     value={profile} onChange={event => selectProfile(event.target.value as ExportProfile)}>
                                     <option value="quality">Balanced (1080p)</option>
-                                    <option value="youtube">YouTube</option>
+                                    <option value="youtube">YouTube (4K UHD)</option>
                                     <option value="instagram">Instagram Reels (vertical 1080p)</option>
                                 </select>
                             </div>
@@ -447,7 +444,7 @@ const ExportModal: React.FC<ExportModalProps> = ({
                                         {(repeats || drops) && <p>The export {repeats && drops ? 'repeats or skips' : repeats ? 'repeats' : 'skips'} source frames to reach {fps} FPS. It does not synthesize motion.</p>}
                                     </div>
                                 )}
-                                {profile === 'youtube' && automaticFormat && formatMimeType !== 'video/mp4' && <p className="mt-2">YouTube accepts WebM. This device can encode it directly at these settings.</p>}
+                                {profile === 'youtube' && automaticFormat && formatMimeType !== 'video/mp4' && <p className="mt-2">MP4 encoding is unavailable at these settings. YouTube accepts this WebM export.</p>}
                                 {profile === 'instagram' && formatMimeType !== 'video/mp4' && <p className="mt-2">Instagram recommends MP4 (H.264 + AAC).</p>}
                             </div>
                         </>

@@ -6,7 +6,7 @@
 
 Cut footage. Layer sound. Add a title. Make it yours.
 
-[**Open the studio ↗**](https://motionlabzz.netlify.app/) · [Your first edit](#your-first-edit) · [Run locally](#run-locally) · [Inside the project](#inside-the-project)
+[**Open the studio ↗**](https://motionlabzz.netlify.app/) · [**Download the desktop app**](https://github.com/RonitGandotra05/motion-labs/releases/latest) · [Your first edit](#your-first-edit) · [Run locally](#run-locally)
 
 </div>
 
@@ -15,6 +15,15 @@ Cut footage. Layer sound. Add a title. Make it yours.
 ## Meet your workspace
 
 Motion Labs puts the Source Monitor, Program Monitor, and Timeline on screen together. The Edit, Color, and Audio workspaces resize the desktop panels and bring the relevant controls into view. On a phone or tablet, the studio becomes a compact workspace with a persistent preview, quick editing actions, and **Timeline / Media / Properties** navigation.
+
+## Download and update the desktop app
+
+[Latest GitHub release](https://github.com/RonitGandotra05/motion-labs/releases/latest) includes the Windows x64 setup EXE, the Apple Silicon DMG, and the Intel Mac DMG. Download the matching installer from the release’s **Assets**. Review `SHA256SUMS.txt` if you want to verify a file manually.
+
+- **Windows** opens `Motion-Labs-…-Windows-x64-Setup.exe`. Once version 1.0.2 or later is installed, use **Update available** or **Help → Check for updates**. Download the update, then choose **Save and restart**. The installed app verifies the signed release and replaces the existing installation.
+- **macOS** opens the matching disk image and drags **Motion Labs** into Applications. The in-app update button also checks, verifies, and opens the latest disk image. Automatic replacement through Electron’s macOS updater requires an Apple Developer ID-signed release.
+
+The Windows installer is unsigned at the OS level. macOS builds use ad-hoc signing and are unnotarized. In-app downloads use a pinned Ed25519 public key and a signed SHA-512 digest. Local projects continue to use the existing desktop library after updating.
 
 | Desktop studio | Mobile workspace |
 | :---: | :---: |
@@ -26,7 +35,7 @@ Motion Labs puts the Source Monitor, Program Monitor, and Timeline on screen tog
 2. **Build your sequence.** Use the **+** beside an asset to add it to the timeline. Desktop users can also drag media onto a track or double-click an asset. Adding a video with audio creates linked video and audio clips. Use **Mark in** and **Mark out** in the Source Monitor to add only the part you need.
 3. **Make it yours.** Select a clip, open **Properties**, and adjust its position, size, styling, sound, or transitions. Use **Color** for grading. Set a landscape, portrait, or square aspect ratio beside the preview timecode.
 4. **Find your rhythm.** Move and trim clips, split at the playhead, snap to nearby edges, and add markers. On smaller screens, **Add text**, **Split**, and **Delete** sit directly below the preview; scroll the action row if needed.
-5. **Save or share.** **File → Save project** writes to local storage immediately. Edits also autosave. Choose **Download project backup** to make a portable `.motionlabs` file with the timeline and media. **File → Open project** reopens saved work and restores backups.
+5. **Save or share.** **File → Save project** writes to local storage immediately. Edits also autosave. Choose **Download project backup** to make a portable `.motionlabs` file with the timeline and media. **File → Open project** lets you search saved work, reopen a project, or restore a backup.
 
 Click the project name in the header to rename it. **File → Open project** can rename and back up any saved project, and delete an archived project. Each project has its own media library. Duplicate names get a numeric suffix such as `Untitled project (2)`.
 
@@ -94,15 +103,18 @@ npm run test:webkit # WebKit media storage and reload checks
 npm run test:formats # Mixed-format imports, crop, zoom, waveforms, and export
 npm run test:projects # IndexedDB migration, project history, backup, and deletion
 npm run test:desktop # macOS or Windows Electron integration using the built app
+npm run test:updates # Signed feed, download and downgrade checks
 npm run build       # Create the production app in dist/
 npm run preview     # Preview the production build
 ```
 
 Browser suites require FFmpeg and FFprobe on PATH and the corresponding Playwright browsers. Set `TEST_LONG_EXPORT=1` for a full 13-minute 720p encode.
 
-Video export starts with the 1080p Balanced preset and matches sampled footage cadence. Play or scrub the export preview, and select **Output** to see the selected framing. YouTube chooses a resolution based on the footage and checks for H.264/AAC MP4 first, followed by WebM when native MP4 encoding is unavailable. For long audio-only or still-image YouTube exports, the preset holds the picture between edits. Select a frame rate to encode every frame. Instagram Reels starts at 1080 × 1920 at 30 FPS and offers 1440 × 2560. Export details include frame sampling, upscaling, and padding. **Copy source streams if compatible** can bypass video re-encoding for an unchanged clip.
+Video export starts with the 1080p Balanced preset and matches sampled footage cadence. Play or scrub the export preview, and select **Output** to see the selected framing. YouTube starts at 4K UHD and checks H.264/AAC MP4, including the software AAC encoder, before offering WebM on devices without suitable MP4 support. It matches footage cadence and targets 48 kHz stereo audio at 384 kbps. For long audio-only or still-image YouTube exports, the preset holds the picture between edits. Select a frame rate to encode every frame. Instagram Reels starts at 1080 × 1920 at 30 FPS and offers 1440 × 2560. Export details include frame sampling, upscaling, and padding. **Copy source streams if compatible** can bypass video re-encoding for an unchanged clip.
 
 Audio export supports MP3, WAV, AAC/M4A, and WebM/Opus. **Match source** preserves the original bitrate for a compatible whole clip. Audio edits, format changes, and manual rates that differ from the source are rendered in bounded blocks. The app uses local software fallback for AAC when this device lacks native encoding, and MP3 export uses the LAME encoder. Codec source links are in [Third-party codecs](public/codec-notices.txt).
+
+Video export prepares the next audio block while the encoder works. Repeated source frames reuse the rendered picture when no transition or animation is active. Moving footage still encodes at the selected cadence.
 
 Local projects retain their existing media files when you switch projects. Archive deletion frees that project's media. Browser storage can be cleared or evicted, so keep downloadable project backups for work you need to retain.
 
@@ -117,7 +129,7 @@ npm run package:mac  # Apple Silicon and Intel disk images and ZIP archives
 npm run package:win  # Windows x64 NSIS setup EXE
 ```
 
-Packages are built in `release/`. The Electron app runs locally and is independent of the Netlify site. Browser and desktop libraries are separate. Use a `.motionlabs` backup to move a project between them.
+Packages are built in `release/`. The Electron editor runs locally and checks GitHub Releases for updates. Browser and desktop libraries are separate. Use a `.motionlabs` backup to move a project between them.
 
 | Platform | Desktop library |
 | --- | --- |
@@ -128,9 +140,14 @@ Choose **File → Open project → Open library folder** to locate it. Project r
 
 The standalone Windows build is unsigned. The macOS builds do not have Developer ID notarization. Installation prompts depend on the operating system and device policy.
 
-### Deploy
+### Publish a release
 
-The app builds into static files in `dist/`. The included `netlify.toml` sets **`npm run build`** as the build command and **`dist`** as the publish directory. You can also serve that directory with another static host.
+Netlify builds the Vite editor from `main` and publishes `dist/`. GitHub Releases hosts the signed desktop update manifest and installers. Project data stays in the browser or desktop library, so this release flow needs no application server.
+
+1. Bump the version in `package.json` and `package-lock.json`, then run the unit, browser, and desktop tests and build both platforms.
+2. Place the three installers together using `Motion-Labs-<version>-Windows-x64-Setup.exe`, `Motion-Labs-<version>-macOS-Apple-Silicon.dmg`, and `Motion-Labs-<version>-macOS-Intel.dmg`.
+3. Run `npm run sign:release -- <artifact directory> <version>`. The signer reads the private key from `MOTION_LABS_UPDATE_KEY_FILE` or `~/.config/motion-labs-release/updates-ed25519.pem`. Keep that key outside the repository and maintain a secure backup. Existing clients trust the corresponding bundled public key.
+4. Create a GitHub release tagged `v<version>` at the tested commit. Upload all three installers, `SHA256SUMS.txt`, and `update-manifest.json` to its draft. Publish the complete release as latest, then verify the in-app update flow.
 
 ## Inside the project
 

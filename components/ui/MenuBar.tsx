@@ -26,11 +26,12 @@ interface MenuBarProps {
     isDarkMode: boolean;
     activeWorkspace: WorkspaceMode;
     onWorkspaceChange: (workspace: WorkspaceMode) => void;
+    onUpdateAvailable?: () => void;
 }
 
 const MenuBar: React.FC<MenuBarProps> = ({
     onNew, onSave, onBackup, onRename, onLoad, projectName, onExport, onExportAudio,
-    onToggleTheme, isDarkMode, activeWorkspace, onWorkspaceChange, commandMenus
+    onToggleTheme, isDarkMode, activeWorkspace, onWorkspaceChange, commandMenus, onUpdateAvailable
 }) => {
     const [activeMenu, setActiveMenu] = useState<string | null>(null);
     const [menuInMore, setMenuInMore] = useState(false);
@@ -114,6 +115,9 @@ const MenuBar: React.FC<MenuBarProps> = ({
                     ))}
                 </nav>
                 <div className="header-actions">
+                    {onUpdateAvailable && <button type="button" className="header-button header-update" onClick={onUpdateAvailable}>
+                        <DownloadIcon className="w-3.5 h-3.5" /> Update available
+                    </button>}
                     <button type="button" className="header-button theme-button" onClick={onToggleTheme}
                         aria-label={isDarkMode ? 'Switch to light theme' : 'Switch to dark theme'}>
                         {isDarkMode ? <SunIcon className="w-4 h-4" /> : <MoonIcon className="w-4 h-4" />}

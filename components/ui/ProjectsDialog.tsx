@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { listProjects, removeProject, type ProjectIdentity, type ProjectSummary } from '../../utils/db';
 import useDialog from './useDialog';
+import { FolderOpenIcon } from './Icons';
 
 interface ProjectsDialogProps {
   mode: 'new' | 'open' | 'rename';
@@ -28,6 +29,7 @@ export default function ProjectsDialog({ mode, project, onClose, onCreate, onOpe
   const [renaming, setRenaming] = useState<ProjectSummary>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [search, setSearch] = useState('');
   const dialog = useDialog(true, removing ? () => setRemoving(undefined) : renaming ? () => setRenaming(undefined) : onClose, !busy);
   const refresh = async () => {
     const rows = await listProjects();
@@ -50,11 +52,16 @@ export default function ProjectsDialog({ mode, project, onClose, onCreate, onOpe
   }, [mode]);
 
   const title = mode === 'new' ? 'New project' : mode === 'rename' ? 'Rename project' : 'Open project';
+  const query = search.trim().toLocaleLowerCase();
+  const visibleProjects = projects?.filter(row => row.name.toLocaleLowerCase().includes(query)) ?? [];
   return (
     <div className="fixed inset-0 z-[100] grid place-items-center bg-black/60 p-3">
       <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="project-dialog-title"
-        className="studio-dialog project-dialog custom-scrollbar">
-        <h2 id="project-dialog-title">{title}</h2>
+        className={`studio-dialog project-dialog custom-scrollbar ${mode === 'open' ? 'project-history' : ''}`}>
+        {mode === 'open' ? <header className="history-heading">
+          <span className="history-symbol" aria-hidden="true"><FolderOpenIcon className="w-5 h-5" /></span>
+          <div><h2 id="project-dialog-title">{title}</h2><p>Continue editing a saved project or open a backup.</p></div>
+        </header> : <h2 id="project-dialog-title">{title}</h2>}
         {mode !== 'open' ? (
           <form className="project-dialog-form" onSubmit={event => {
             event.preventDefault();
@@ -72,28 +79,27 @@ export default function ProjectsDialog({ mode, project, onClose, onCreate, onOpe
           </form>
         ) : (
           <>
-            <section className="project-storage" aria-label="Project storage">
-              <strong>{usage?.usage === undefined ? 'Local project storage' : `${formatBytes(usage.usage)} used by Motion Labs`}</strong>
-              {usage?.quota ? <span>Storage limit (estimated) {formatBytes(usage.quota)}</span> : null}
-              <p>{window.motionLabsDesktop ? 'Your library is stored on this computer. Use a backup to move a project to another device.' : 'Projects live in this browser. Download a backup before clearing site data or moving to another device.'}</p>
-              {window.motionLabsDesktop && <button className="pp-btn" disabled={busy} onClick={() => void run(() => window.motionLabsDesktop!.revealLibrary())}>Open library folder</button>}
-              {!window.motionLabsDesktop && persistent === true && <span>Persistent storage is enabled.</span>}
-              {!window.motionLabsDesktop && persistent === false && navigator.storage?.persist && <button className="pp-btn" disabled={busy} onClick={() => void run(async () => {
-                const granted = await navigator.storage.persist();
-                setPersistent(granted);
-                if (!granted) setError('The browser did not grant persistent storage. Download a project backup to protect your work.');
-              })}>Request persistent storage</button>}
-            </section>
-            {!projects ? <p role="status">{error ? 'Project history is unavailable.' : 'Loading saved projects…'}</p> : (
+            <div className="history-tools">
+              <label className="history-search"><span className="sr-only">Search projects</span>
+                <input type="search" className="pp-input" placeholder="Search projects" value={search} disabled={!!renaming || !!removing}
+                  onChange={event => setSearch(event.target.value)} />
+              </label>
+              <button className="pp-btn project-primary" disabled={busy || !!removing || !!renaming} onClick={() => void run(onImport)}>Open backup file…</button>
+            </div>
+            {!projects ? <p className="history-empty" role="status">{error ? 'Project history is unavailable.' : 'Loading saved projects…'}</p> : !visibleProjects.length ? (
+              <p className="history-empty" role="status">{query ? 'No projects match this search.' : 'No saved projects yet.'}</p>
+            ) : (
               <ul className="project-list" aria-label="Saved projects">
-                {projects.map(row => (
-                  <li key={row.projectId}>
+                {visibleProjects.map(row => (
+                  <li key={row.projectId} className={row.current ? 'history-current' : ''}>
+                    <span className="history-file-icon" aria-hidden="true"><FolderOpenIcon className="w-4 h-4" /></span>
                     <div className="project-list-meta">
-                      <strong>{row.name}{row.current && <span> · Current</span>}</strong>
-                      <span>{new Date(row.updatedAt).toLocaleString()} · {row.clipCount} {row.clipCount === 1 ? 'clip' : 'clips'} · {row.mediaCount} media {row.mediaCount === 1 ? 'file' : 'files'} · {formatBytes(row.mediaBytes)} media</span>
+                      <div className="history-name"><strong>{row.name}</strong>{row.current && <span>Current</span>}</div>
+                      <span>{row.clipCount} {row.clipCount === 1 ? 'clip' : 'clips'} · {row.mediaCount} media {row.mediaCount === 1 ? 'file' : 'files'} · {formatBytes(row.mediaBytes)} media</span>
+                      <span className="history-date">Edited {new Date(row.updatedAt).toLocaleString()}</span>
                     </div>
-                    <div className="project-dialog-actions">
-                      {!row.current && <button className="pp-btn" disabled={busy || !!removing || !!renaming}
+                    <div className="project-dialog-actions history-row-actions">
+                      {!row.current && <button className="pp-btn history-open" disabled={busy || !!removing || !!renaming}
                         aria-label={`Open ${row.name}`} onClick={() => void run(() => onOpen(row.projectId))}>Open</button>}
                       <button className="pp-btn" disabled={busy || !!removing || !!renaming} aria-label={`Rename ${row.name}`}
                         onClick={() => { setName(row.name); setRenaming(row); }}>Rename</button>
@@ -106,9 +112,9 @@ export default function ProjectsDialog({ mode, project, onClose, onCreate, onOpe
                 ))}
               </ul>
             )}
-            {renaming && <form className="project-dialog-form" onSubmit={event => {
+            {renaming && <form className="project-dialog-form history-edit" onSubmit={event => {
               event.preventDefault();
-              if (name.trim() && !busy) void run(async () => { await onRename(renaming.projectId, name); await refresh(); setRenaming(undefined); });
+              if (name.trim() && !busy) void run(async () => { await onRename(renaming.projectId, name); await refresh(); setRenaming(undefined); setSearch(''); });
             }}>
               <label>Project name<input autoFocus required className="pp-input" value={name} maxLength={100} onChange={event => setName(event.target.value)} /></label>
               <div className="project-dialog-actions">
@@ -128,10 +134,20 @@ export default function ProjectsDialog({ mode, project, onClose, onCreate, onOpe
                 })}>Delete project and media</button>
               </div>
             </section>}
-            <div className="project-dialog-actions">
+            <footer className="history-footer">
+              <section aria-label="Project storage" className="history-storage">
+                <strong>{usage?.usage === undefined ? 'Local project storage' : `${formatBytes(usage.usage)} used by Motion Labs`}</strong>
+                {usage?.quota ? <span>Estimated limit {formatBytes(usage.quota)}</span> : null}
+                {window.motionLabsDesktop && <button className="pp-btn" disabled={busy} onClick={() => void run(() => window.motionLabsDesktop!.revealLibrary())}>Open library folder</button>}
+                {!window.motionLabsDesktop && persistent === true && <span>Persistent storage enabled</span>}
+                {!window.motionLabsDesktop && persistent === false && navigator.storage?.persist && <button className="pp-btn" disabled={busy} onClick={() => void run(async () => {
+                  const granted = await navigator.storage.persist();
+                  setPersistent(granted);
+                  if (!granted) setError('The browser did not grant persistent storage. Download a project backup to protect your work.');
+                })}>Request persistent storage</button>}
+              </section>
               <button className="pp-btn" disabled={busy} onClick={onClose}>Close</button>
-              <button className="pp-btn project-primary" disabled={busy || !!removing} onClick={() => void run(onImport)}>Open backup file…</button>
-            </div>
+            </footer>
           </>
         )}
         {error && <p className="project-dialog-error" role="alert">{error}</p>}

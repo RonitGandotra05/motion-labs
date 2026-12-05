@@ -26,6 +26,8 @@ import { historyManager, HistoryState } from './utils/history';
 import KeyboardShortcutsModal from './components/ui/KeyboardShortcutsModal';
 import ExportModal from './components/ui/ExportModal';
 import ProjectsDialog from './components/ui/ProjectsDialog';
+import DesktopUpdates from './components/ui/DesktopUpdates';
+import { useDesktopUpdates } from './utils/useDesktopUpdates';
 import {
   exportProjectVideo,
   exportProjectAudio,
@@ -66,6 +68,12 @@ function App() {
   const autosaveReady = useRef(false);
   const [projectIdentity, setProjectIdentity] = useState(defaultProjectIdentity);
   const [projectDialog, setProjectDialog] = useState<'open' | 'new' | 'rename' | null>(null);
+  const [showUpdates, setShowUpdates] = useState(false);
+  const { bridge: updateBridge, state: updateState } = useDesktopUpdates();
+  const openUpdates = () => {
+    setShowUpdates(true);
+    if (updateBridge && (!updateState || ['idle', 'current', 'error'].includes(updateState.status))) void updateBridge.check().catch(() => {});
+  };
   const [saveNotice, setSaveNotice] = useState('');
   useEffect(() => {
     if (!saveNotice) return;
@@ -1562,8 +1570,9 @@ function App() {
   });
 
   const handleSaveProject = async () => {
-    if (switchingProject.current || isRestoring) return;
+    if (switchingProject.current || isRestoring) return false;
     const snapshot = activeSnapshot();
+    let saved = false;
     setSaveNotice('');
     setStorageStatus('saving');
     currentWrite.current = currentWrite.current.then(async () => {
@@ -1572,12 +1581,14 @@ function App() {
         setStorageStatus('saved');
         setStorageError('');
         setSaveNotice('Project saved locally');
+        saved = true;
       } catch (error) {
         setStorageStatus('error');
         setStorageError(error instanceof Error ? error.message : 'Could not save the project.');
       }
     });
     await currentWrite.current;
+    return saved;
   };
 
   const renameLocalProject = async (id: string, name: string) => {
@@ -1753,7 +1764,12 @@ function App() {
       { label: 'Audio mixer', action: showMixer },
       { label: 'Reset workspace', action: resetWorkspace }
     ],
-    Help: [{ label: 'Keyboard shortcuts', action: () => setShowKeyboardShortcuts(true) }]
+    Help: [
+      { label: 'Keyboard shortcuts', action: () => setShowKeyboardShortcuts(true) },
+      updateBridge ? { label: 'Check for updates', action: openUpdates } : {
+        label: 'Download Motion Labs Desktop', action: () => { window.open('https://github.com/RonitGandotra05/motion-labs/releases/latest', '_blank', 'noopener,noreferrer'); }
+      }
+    ]
   };
 
   const preview = (
@@ -1850,6 +1866,7 @@ function App() {
         isDarkMode={isDarkMode}
         activeWorkspace={workspaceMode}
         onWorkspaceChange={changeWorkspace}
+        onUpdateAvailable={updateState && ['available', 'downloading', 'ready'].includes(updateState.status) ? openUpdates : undefined}
       />
 
       {isMobile ? (
@@ -2015,6 +2032,12 @@ function App() {
       {projectDialog && <ProjectsDialog key={projectDialog} mode={projectDialog} onClose={() => setProjectDialog(null)}
         project={projectIdentity} onRename={renameLocalProject}
         onCreate={createLocalProject} onOpen={openLocalProject} onImport={importLocalProject} onBackup={backupLocalProject} />}
+      {showUpdates && updateBridge && <DesktopUpdates state={updateState} close={() => setShowUpdates(false)} beforeInstall={async () => {
+        if (exportController.current) throw new Error('Finish or cancel the current export before restarting.');
+        if (!await handleSaveProject()) throw new Error('The current project could not be saved. Resolve the storage error before restarting.');
+        // Give the renderer a chance to clear its beforeunload guard after the successful write.
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+      }} />}
       <KeyboardShortcutsModal
         isOpen={showKeyboardShortcuts}
         onClose={() => setShowKeyboardShortcuts(false)}

@@ -2,6 +2,7 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, net, protocol, session, shell
 const { mkdirSync } = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
+const { createUpdates } = require('./updates.cjs');
 
 const title = 'Motion Labs';
 const editorUrl = 'motionlabs://editor/';
@@ -87,6 +88,17 @@ if (!testMode && !app.requestSingleInstanceLock()) {
       const error = await shell.openPath(sessionPath);
       if (error) throw new Error(error);
     });
+    const updates = createUpdates({ app, shell, directory: path.join(profile, 'Updates'), publish: state => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (sameEditor(window.webContents.getURL())) window.webContents.send('update:state', state);
+      }
+    } });
+    for (const action of ['get', 'check', 'download', 'cancel', 'install']) {
+      ipcMain.handle(`update:${action}`, event => {
+        if (!sameEditor(event.senderFrame?.url) || event.senderFrame.parent) throw new Error('Updates are available from the Motion Labs editor.');
+        return updates[action]();
+      });
+    }
     if (testMode) {
       session.defaultSession.on('will-download', (_event, item) => {
         item.setSavePath(path.join(sessionPath, path.basename(item.getFilename())));

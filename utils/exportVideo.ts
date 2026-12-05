@@ -136,7 +136,7 @@ export function getVideoEncoderProfile(mimeType: string, width: number, height: 
 }
 
 export const checkVideoExport = async (mimeType: string, width: number, height: number, fps: number, bitrate: number,
-  audioBitrate?: number, signal?: AbortSignal, nativeAudioOnly = false) => {
+  audioBitrate?: number, signal?: AbortSignal) => {
   const { canEncodeVideo } = await import('mediabunny');
   const mp4 = mimeType === 'video/mp4';
   const codec = mp4 ? 'avc' : mimeType.includes('vp8') ? 'vp8' : 'vp9';
@@ -145,9 +145,7 @@ export const checkVideoExport = async (mimeType: string, width: number, height: 
   if (!await exportStep(canEncodeVideo(codec, config), signal, 10_000)) return 'This device cannot encode this resolution, frame rate and format together. Try a lower setting or change formats.';
   if (audioBitrate) {
     const audio = { sampleRate: 48000, numberOfChannels: 2, bitrate: audioBitrate };
-    const available = nativeAudioOnly && mp4
-      ? typeof AudioEncoder !== 'undefined' && (await exportStep(AudioEncoder.isConfigSupported({ ...audio, codec: 'mp4a.40.2' }), signal, 10_000)).supported
-      : await (await import('./audioEncoders')).isAudioEncoderAvailable(mp4 ? 'aac' : 'opus', audio, signal);
+    const available = await (await import('./audioEncoders')).isAudioEncoderAvailable(mp4 ? 'aac' : 'opus', audio, signal);
     if (!available) return 'This device cannot encode audio in this format. Choose another video format.';
   }
 };

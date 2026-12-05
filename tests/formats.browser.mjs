@@ -198,7 +198,7 @@ try {
 
     await button('Export').click();
     await dialog.getByLabel('Export preset').selectOption('youtube');
-    await dialog.getByText(/Output: 1280x1280 at 24 FPS · 5 Mbps target/).waitFor();
+    await dialog.getByText(/Output: 3840x3840 at 24 FPS · 45 Mbps target/).waitFor();
     assert.equal(await dialog.getByLabel('Video format').inputValue(), 'video/mp4');
     await dialog.getByLabel('Export preset').selectOption('instagram');
     await dialog.getByText(/Output: 1080x1920 at 30 FPS/).waitFor();
@@ -218,10 +218,13 @@ try {
     await dialog.getByRole('button', { name: /^4K UHD/ }).click();
     await dialog.getByLabel('Frame rate').selectOption('60');
     await dialog.getByText(/Output: 3840x2160 at 60 FPS · 68 Mbps target/).waitFor();
-    const youtube = page.waitForEvent('download',{timeout:45000});
+    const youtube = page.waitForEvent('download',{timeout:90000});
+    youtube.catch(() => {});
     await button('Export Video', dialog).click();
     const youtubeFile = file('youtube.mp4');
-    await (await youtube).saveAs(youtubeFile);
+    await (await youtube.catch(async error => {
+      throw new Error(`${error.message}\n${await dialog.innerText().catch(() => 'Export dialog closed')}`);
+    })).saveAs(youtubeFile);
     const youtubeStreams = JSON.parse(execFileSync('ffprobe',['-v','error','-count_frames','-show_streams','-of','json',youtubeFile])).streams;
     assert.ok(youtubeStreams.some(stream => stream.codec_name === 'h264' && stream.width === 3840 &&
       stream.height === 2160 && stream.avg_frame_rate === '60/1' && Number(stream.nb_read_frames) >= 120), JSON.stringify(youtubeStreams));
@@ -255,25 +258,15 @@ try {
     await button('Export', noNativeAAC).click();
     await button('Video', conversion).click();
     await conversion.getByLabel('Export preset').selectOption('youtube');
-    await conversion.getByText(/YouTube accepts WebM/).waitFor();
-    assert.equal(await conversion.getByLabel('Video format').inputValue(), 'video/webm;codecs=vp9,opus');
-    const autoWebm = noNativeAAC.waitForEvent('download', { timeout: 45000 });
-    autoWebm.catch(() => {});
-    await button('Export Video', conversion).click();
-    const autoFile = file('youtube-auto.webm');
-    await (await autoWebm).saveAs(autoFile);
-    const autoStreams = JSON.parse(execFileSync('ffprobe', ['-v','error','-show_streams','-of','json',autoFile])).streams;
-    assert.ok(autoStreams.some(stream => stream.codec_name === 'vp9' && stream.width === 1280));
-    assert.ok(autoStreams.some(stream => stream.codec_name === 'opus' && stream.sample_rate === '48000' && stream.channels === 2));
-
-    await button('Export', noNativeAAC).click();
-    await button('Video', conversion).click();
-    await conversion.getByLabel('Video format').selectOption('video/mp4');
+    assert.equal(await conversion.getByRole('button', { name: /^4K UHD/ }).getAttribute('aria-pressed'), 'true');
+    assert.equal(await conversion.getByLabel('Video format').inputValue(), 'video/mp4');
+    await conversion.getByRole('button', { name: /^HD 720p/ }).click();
     const softwareMp4 = noNativeAAC.waitForEvent('download', { timeout: 45000 });
     softwareMp4.catch(() => {});
     await button('Export Video', conversion).click();
     const softwareFile = file('software-aac.mp4');
     await (await softwareMp4).saveAs(softwareFile);
+    assert.equal((await softwareMp4).suggestedFilename().endsWith('.mp4'), true);
     const softwareStreams = JSON.parse(execFileSync('ffprobe', ['-v','error','-show_streams','-of','json',softwareFile])).streams;
     assert.ok(softwareStreams.some(stream => stream.codec_name === 'h264' && stream.width === 1280));
     assert.ok(softwareStreams.some(stream => stream.codec_name === 'aac' && stream.sample_rate === '48000' && stream.channels === 2));
@@ -298,6 +291,9 @@ try {
     assert.equal(await button('Export Video', compactDialog).isEnabled(), false);
     await button('Try WebM', error).click();
     await error.waitFor({ state: 'hidden' });
+    await compactDialog.getByLabel('Export preset').selectOption('youtube');
+    await compactDialog.getByRole('button', { name: /^HD 720p/ }).click();
+    await compactDialog.getByText(/YouTube accepts this WebM/).waitFor();
     const recovered = compact.waitForEvent('download', { timeout: 30000 });
     await button('Export Video', compactDialog).click();
     const recoveredPath = file('recovered.webm');

@@ -184,6 +184,35 @@ try {
     const softwareMetadata = JSON.parse(run('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', software]));
     assert.ok(softwareMetadata.streams.some(stream => stream.codec_name === 'aac' && stream.channels === 2));
   }
+
+  await app.evaluate(({ app, ipcMain, BrowserWindow }) => {
+    const status = (name, fields = {}) => ({ status: name, installed: app.getVersion(), platform: 'win32', ...fields });
+    const window = BrowserWindow.getAllWindows()[0];
+    const handlers = {
+      check: () => status('available', { version: '9.0.0', size: 1024 }),
+      download: () => status('ready', { version: '9.0.0', size: 1024 }),
+      install: () => status('ready', { version: '9.0.0', size: 1024, message: 'Test installer verified' })
+    };
+    for (const [action, handler] of Object.entries(handlers)) {
+      ipcMain.removeHandler(`update:${action}`);
+      ipcMain.handle(`update:${action}`, event => {
+        const snapshot = handler();
+        event.sender.send('update:state', snapshot);
+        return snapshot;
+      });
+    }
+    window.webContents.send('update:state', status('idle'));
+  });
+  await btn('Help menu').click();
+  await page.getByRole('menuitem', { name: 'Check for updates', exact: true }).click();
+  const updater = page.getByRole('dialog', { name: 'Motion Labs updates' });
+  await updater.getByText(/Version 9\.0\.0 is available/).waitFor();
+  await btn('Close', updater).click();
+  await btn('Update available').click();
+  await btn('Download update', updater).click();
+  await btn('Save and restart', updater).click();
+  await updater.getByText('Test installer verified').waitFor();
+  assert.equal((await current()).name, 'Recovered edit');
   assert.deepEqual(errors, []);
   console.log(`Electron ${process.platform}/${process.arch}: isolated disk storage, rename, duplicate names, timeline drag, gap deletion, Save, backup, relaunch, history deletion, preview, MP3, and ${extension === '.mp4' ? 'H.264/AAC MP4' : 'VP9/Opus WebM recovery'} export passed.`);
 } finally {

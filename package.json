@@ -1,7 +1,7 @@
 {
   "name": "motion-labs",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -15,6 +15,9 @@
     "test:formats": "node tests/formats.browser.mjs",
     "test:projects": "node tests/projects.browser.mjs",
     "test:desktop": "node tests/desktop.mjs",
+    "test:updates": "node --test tests/update.test.cjs",
+    "test:windows-update": "node tests/windows-update.mjs",
+    "sign:release": "node scripts/sign-desktop-release.cjs",
     "desktop": "electron .",
     "package:mac": "npm run build && electron-builder --config desktop/builder.yml --mac --arm64 --x64 --publish never",
     "package:win": "npm run build && electron-builder --config desktop/builder.yml --win --x64 --publish never"

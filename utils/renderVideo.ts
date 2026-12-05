@@ -2,11 +2,12 @@ import { cropInsets, getTextAnimation, getTransitionState, mediaObjectFit, seque
 import { captionFontSize } from './captions';
 import { visualFilter } from './visualFilters';
 import { renderOrder } from './mediaTiming';
-import { ALL_FORMATS, AudioBufferSource, CanvasSink, CanvasSource, Input, Mp4OutputFormat, Output, UrlSource, WebMOutputFormat, type WrappedCanvas } from 'mediabunny';
+import { ALL_FORMATS, AudioBufferSource, CanvasSink, Input, Mp4OutputFormat, Output, UrlSource, VideoSample, VideoSampleSource, WebMOutputFormat, type WrappedCanvas } from 'mediabunny';
 import { ElementType, type EditorElement } from '../types';
 import { checkVideoExport, getExportFrame, getVideoEncoderProfile, type ExportRenderRequest } from './exportVideo';
 import { audibleSource, sourceTimeAt } from './mediaTiming';
-import { renderTimelineAudio } from './timelineAudio';
+import { openUnmixedAudio, renderTimelineAudio } from './timelineAudio';
+import { singleUnmixedSource } from './audioExportPlan';
 import { createExportTarget } from './exportTarget';
 import { exportStep } from './exportStep';
 import { copyUnchangedVideo } from './copyVideo';
@@ -236,17 +237,13 @@ const renderFrame = (
   ctx: CanvasRenderingContext2D,
   canvasWidth: number,
   canvasHeight: number,
-  elements: EditorElement[],
+  activeElements: EditorElement[],
   resources: Map<string, VisualResource>,
   currentTime: number
 ) => {
   ctx.clearRect(0, 0, canvasWidth, canvasHeight);
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, canvasWidth, canvasHeight);
-
-  const activeElements = [...elements]
-    .filter((el) => el.type !== ElementType.AUDIO && currentTime >= el.startTime && currentTime < el.startTime + el.duration)
-    ;
 
   for (const el of activeElements) {
     if (el.type === ElementType.ADJUSTMENT) {
@@ -324,11 +321,19 @@ export const exportProjectVideo = async ({ elements, tracks = [], duration, aspe
   const ctx = content === canvas ? outputContext : content.getContext('2d', { alpha: false });
   if (!ctx || !outputContext) { await file.abort(); throw new Error('Canvas export is not available.'); }
   const output = new Output({ target: file.target, format: mp4 ? new Mp4OutputFormat({ fastStart: 'fragmented' }) : new WebMOutputFormat() });
-  const video = new CanvasSource(canvas, { codec, bitrate, ...getVideoEncoderProfile(options.mimeType ?? 'video/webm', width, height, fps, bitrate) });
+  const video = new VideoSampleSource({ codec, bitrate, ...getVideoEncoderProfile(options.mimeType ?? 'video/webm', width, height, fps, bitrate) });
   const audio = audioBitrate ? new AudioBufferSource({ codec: audioCodec, bitrate: audioBitrate }) : null;
   const resources = new Map<string, VisualResource>();
-  const decoders = new Map<string, { input: Input; iterator: AsyncGenerator<WrappedCanvas | null> }>();
-  const audioIterator = audio ? renderTimelineAudio(elements, tracks, duration, 48000, 2, 2) : null;
+  const decoders = new Map<string, { input: Input; iterator: AsyncGenerator<WrappedCanvas | null>; timestamp?: number }>();
+  let directAudio: Awaited<ReturnType<typeof openUnmixedAudio>>;
+  let audioIterator: AsyncGenerator<AudioBuffer> | undefined;
+  let nextAudio: Promise<IteratorResult<AudioBuffer>> | undefined;
+  const queueAudio = () => {
+    if (!audioIterator) return;
+    // One chunk can be decoding and mixing while video frames are encoding.
+    nextAudio = audioIterator.next();
+    void nextAudio.catch(() => {});
+  };
   const visuals = elements.filter(el => (options.includeCaptions !== false || !el.props.isCaption) && el.type !== ElementType.AUDIO && tracks.find(track => track.id === el.trackId)?.isVisible !== false).sort(renderOrder);
   const holdStills = !!options.holdStills && visuals.every(isStillClip);
   output.addVideoTrack(video, holdStills ? {} : { frameRate: fps });
@@ -336,23 +341,38 @@ export const exportProjectVideo = async ({ elements, tracks = [], duration, aspe
   let audioEnd = 0;
   let lastPicture = '';
   let lastProgress = 0;
+  let renderedFrame: VideoFrame | undefined;
   try {
     signal?.throwIfAborted();
     await exportStep(document.fonts.ready, signal);
     await exportStep(output.start(), signal);
+    if (audio) {
+      const single = singleUnmixedSource(elements, tracks, duration);
+      directAudio = single && await openUnmixedAudio(single.src, single.offset, duration, 48000, 2, 2, single.gain, signal);
+      audioIterator = directAudio?.blocks || renderTimelineAudio(elements, tracks, duration, 48000, 2, 2);
+      queueAudio();
+    }
     const frames = Math.ceil(duration * fps - 1e-7);
     for (const { time, duration: frameDuration } of videoFrameTimes(duration, fps, visuals, holdStills)) {
       signal?.throwIfAborted();
       // Interleave audio and video to keep the muxer's queues bounded.
-      if (audio && time >= audioEnd - 1e-7) {
-        const next = await exportStep(audioIterator!.next(), signal);
-        if (next.value) { await exportStep(audio.add(next.value), signal); audioEnd += next.value.duration; }
+      if (audio && nextAudio && time >= audioEnd - 1e-7) {
+        const next = await exportStep(nextAudio, signal);
+        nextAudio = undefined;
+        if (!next.done) {
+          queueAudio();
+          await exportStep(audio.add(next.value), signal);
+          audioEnd += next.value.duration;
+        }
       }
       const active = visuals.filter(clip => time >= clip.startTime && time < clip.startTime + clip.duration);
-      const picture = active.every(isStillClip) ? 'still:' + active.map(clip => clip.id).join(',') : '';
-      if (!picture || picture !== lastPicture) {
+      const canReuse = active.every(clip => isStillClip(clip) || clip.type === ElementType.VIDEO &&
+        (!clip.transitionIn || clip.transitionIn.type === 'none') && (!clip.transitionOut || clip.transitionOut.type === 'none'));
+      const picture = canReuse ? JSON.stringify(active.map(clip => clip.id)) : '';
+      let repaint = !picture || picture !== lastPicture;
+      if (repaint || !holdStills) {
         for (const el of active) {
-          if (!el.props.src || time < el.startTime || time >= el.startTime + el.duration) continue;
+          if (!el.props.src) continue;
           if (el.type === ElementType.IMAGE && !resources.has(el.id)) resources.set(el.id, await exportStep(loadImage(el.props.src), signal));
           if (el.type !== ElementType.VIDEO) continue;
           let decoder = decoders.get(el.id);
@@ -370,18 +390,27 @@ export const exportProjectVideo = async ({ elements, tracks = [], duration, aspe
             } catch (error) { input.dispose(); throw error; }
           }
           const next = await exportStep(decoder.iterator.next(), signal);
+          const timestamp = next.done ? undefined : next.value?.timestamp;
+          if (decoder.timestamp !== timestamp) repaint = true;
+          decoder.timestamp = timestamp;
           if (!next.done && next.value) resources.set(el.id, next.value.canvas);
           else resources.delete(el.id);
         }
-        renderFrame(ctx, contentWidth, contentHeight, visuals, resources, time);
+      }
+      if (repaint) {
+        renderFrame(ctx, contentWidth, contentHeight, active, resources, time);
         if (content !== canvas) {
           outputContext.fillRect(0, 0, width, height);
           outputContext.drawImage(content, (width - contentWidth) / 2, (height - contentHeight) / 2);
         }
+        renderedFrame?.close();
+        renderedFrame = new VideoFrame(canvas, { timestamp: 0 });
       }
       lastPicture = picture;
-      await exportStep(video.add(time, frameDuration), signal);
-      for (const el of visuals) {
+      const sample = new VideoSample(renderedFrame!.clone(), { timestamp: time, duration: frameDuration });
+      try { await exportStep(video.add(sample), signal); }
+      finally { sample.close(); }
+      for (const el of active) {
         if (time + frameDuration >= el.startTime + el.duration) {
           const decoder = decoders.get(el.id);
           if (decoder) { await decoder.iterator.return(undefined); decoder.input.dispose(); decoders.delete(el.id); }
@@ -402,6 +431,8 @@ export const exportProjectVideo = async ({ elements, tracks = [], duration, aspe
   } catch (error) {
     void output.cancel().catch(() => {}); await file.abort(); throw error;
   } finally {
+    renderedFrame?.close();
+    directAudio?.dispose();
     void audioIterator?.return(undefined).catch(() => {});
     for (const decoder of decoders.values()) { decoder.input.dispose(); void decoder.iterator.return(undefined).catch(() => {}); }
     canvas.width = canvas.height = 0;

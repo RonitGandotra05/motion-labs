@@ -92,6 +92,12 @@ try {
   const open = page.getByRole('dialog', { name: 'Open project' });
   const original = open.getByRole('listitem').filter({ hasText: 'Untitled project' });
   await original.getByText(new RegExp(`${originalBytes} B media`)).waitFor();
+  const search = open.getByRole('searchbox', { name: 'Search projects' });
+  await search.fill('does not exist');
+  await open.getByText('No projects match this search.').waitFor();
+  assert.equal(await open.getByRole('listitem').count(), 0);
+  await search.fill('untitled');
+  assert.equal(await open.getByRole('listitem').count(), 1);
   await button('Open Untitled project', open).click();
   await open.waitFor({ state: 'hidden' });
   await page.getByText('Old photo.svg', { exact: true }).waitFor();

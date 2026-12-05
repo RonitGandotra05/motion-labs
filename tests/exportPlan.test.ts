@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { EditorElement, Track } from '../types.ts';
 import { canCopyAudio, singleUnmixedSource } from '../utils/audioExportPlan.ts';
-import { isStillClip, videoFrameTimes, youtubeResolution } from '../utils/videoExportPlan.ts';
+import { isStillClip, videoFrameTimes } from '../utils/videoExportPlan.ts';
 
 const track: Track = { id: 1, name: 'Audio', type: 'audio', isVisible: true, isLocked: false };
 const clip: EditorElement = { id: 'intro', name: 'Intro', type: 'AUDIO' as EditorElement['type'], trackId: 1,
@@ -44,14 +44,6 @@ test('only a matching codec and bitrate qualify for passthrough', () => {
   assert.equal(canCopyAudio({ codec: 'pcm-s16', bitrate: 1_536_000 }, 'pcm-s16', 0), true);
 });
 
-test('YouTube chooses a suitable HD, portrait 1080p or UHD size from footage', () => {
-  assert.equal(youtubeResolution([]), 'hd');
-  assert.equal(youtubeResolution([clip]), 'full-hd');
-  const moving = (sourceWidth: number, sourceHeight: number) => ({ ...clip, props: { sourceWidth, sourceHeight } });
-  assert.equal(youtubeResolution([moving(640, 480)]), 'hd');
-  assert.equal(youtubeResolution([moving(1080, 1920)]), 'full-hd');
-  assert.equal(youtubeResolution([moving(640, 480), moving(3840, 2160)]), 'uhd-4k');
-});
 
 test('static optimization preserves subsecond cuts and final duration', () => {
   const photo = { ...clip, type: 'IMAGE' as EditorElement['type'], startTime: 0.41, duration: 0.6, props: {} };
